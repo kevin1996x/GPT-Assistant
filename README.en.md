@@ -30,7 +30,7 @@ English · [简体中文](README.md)
 - Task animation is automatic after local-session consent. Two quota-card themes; the Xiaobai family shares one palette while retaining exact A/B/C motion profiles.
 - Configurable quota-card triggers: task completion, pet click, and a timer, independently enabled; five-second display and notification avoidance.
 - Optional read-only quota query using a verified, installed Codex CLI.
-- Two common data permissions, both off by default; click linking requests consent at its trigger, with screen detection in advanced settings.
+- Online quota, local task state and message avoidance each require separate consent and are off by default; click linking requests consent at its trigger.
 
 ## Platform support
 
@@ -53,7 +53,7 @@ From [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/late
 
 Extract the Mac helper ZIP and double-click `install.command` while Codex is running. The same entry point installs or upgrades, validates the app, backs up the old helper, and retains existing preferences and the user-level launch service. No administrator access is needed. Existing native pets are not overwritten or duplicated; new users may copy the chosen character directory from the included `pets/` to `~/.codex/pets/` and select it in Codex Settings → Pets.
 
-Right-click the quota card to match Remielle or an exact Xiaobai A/B/C variant (all Xiaobai cards share the same palette). Enable online quota and local task state as needed under Data & Privacy; task animation follows local-session authorization automatically. Enabling native pet click in the card display settings obtains mouse consent only if needed; disabling it stops the listener. Optional screen avoidance is in Advanced. Cards dismiss after about five seconds.
+Right-click the quota card to match Remielle or an exact Xiaobai A/B/C variant (all Xiaobai cards share the same palette). Enable online quota and local task state as needed under Data & Privacy; task animation follows local-session authorization automatically. Enabling native pet click in the card display settings obtains mouse consent only if needed; disabling it stops the listener. Optional message avoidance (screen detection) is directly under Data & Privacy and requires separate consent. Cards dismiss after about five seconds.
 
 If Codex is not running, open it and use `show-card.command` as the manual entry. `stop.command` and `resume.command` remain available. See [upgrade/uninstall](docs/INSTALL.md).
 

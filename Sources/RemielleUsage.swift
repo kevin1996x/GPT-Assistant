@@ -484,13 +484,11 @@ final class Card:NSView {
             item.target=self;item.representedObject=feature.rawValue
             item.state=feature.allowed(preferences) ? .on:.off
         }
-        // Separate scopes still require their own consent. Mouse consent is now
-        // integrated with the click trigger and screen detection is advanced.
+        // Separate scopes still require their own consent. Mouse consent is
+        // integrated with the click trigger; screen detection is optional.
         addPrivacy(.online,to:privacy)
         addPrivacy(.sessions,to:privacy)
-        let advanced=NSMenu(title:"高级");advanced.autoenablesItems=false
-        addPrivacy(.screen,to:advanced)
-        privacy.addItem(withTitle:advanced.title,action:nil,keyEquivalent:"").submenu=advanced
+        addPrivacy(.screen,to:privacy)
         menu.addItem(withTitle:privacy.title,action:nil,keyEquivalent:"").submenu=privacy
         let display=NSMenu(title:"用量卡弹出方式")
         display.autoenablesItems=false
@@ -1268,10 +1266,12 @@ final class Agent:NSObject,NSApplicationDelegate {
         precondition(simplified.items[1].title=="樱花白" && simplified.items[2].title=="月夜蓝")
         precondition(!simplified.items.contains{$0.title=="任务动作联动"})
         let privacy=simplified.items.first{$0.title=="数据与隐私"}!.submenu!
-        precondition(privacy.items.count==3 && privacy.items[2].title=="高级")
-        precondition(privacy.items[2].submenu!.items.count==1)
+        guard privacy.items.count==3, privacy.items[2].title==PrivacyFeature.screen.label,
+              privacy.items[2].submenu==nil, privacy.items[2].representedObject as? String==PrivacyFeature.screen.rawValue else {
+            print("FAIL message avoidance must be a direct Data & Privacy menu item");exit(4)
+        }
         precondition(!PrivacyFeature.mouse.allowed(prefs))
-        print("PASS simplified permissions, no separate motion switch, appearance labels")
+        print("PASS direct message avoidance, simplified permissions, no separate motion switch, appearance labels")
         // Use the isolated preferences from this fixture, never the real
         // installed helper settings or a real account.
         func displayMenu()->NSMenu {
