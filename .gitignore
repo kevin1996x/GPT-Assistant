@@ -1,0 +1,27 @@
+# Generated app, local/personal assets and caches
+/build/
+/local-assets/
+/assets-private/
+*.app/
+*.zip
+*.webp
+*.gif
+*.png
+*.jpg
+*.jpeg
+*.pdf
+*.log
+*.jsonl
+.DS_Store
+__pycache__/
+node_modules/
+.swiftpm/
+.build/
+.env
+.env.*
+*.pem
+*.p12
+*.key
+
+# Only the original, synthetic card preview is tracked.
+!/docs/preview.png

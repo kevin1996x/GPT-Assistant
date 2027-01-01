@@ -1,0 +1,200 @@
+import AppKit
+
+enum BubbleStyle: Int, CaseIterable {
+    case blossom, lunar, mist, pearl, violet
+    var name:String { ["樱花白","月夜蓝","冰雾蓝","珍珠白","雾紫夜"][rawValue] }
+    private func shade(_ a:Int,_ b:Int,_ c:Int,_ d:Int,_ e:Int)->NSColor {color([a,b,c,d,e][rawValue])}
+    var high:NSColor {shade(0xFFE8F0,0x353357,0xF6FDFF,0xFAF7FF,0x3C3357)}
+    var low:NSColor {shade(0xFFFCFB,0x1D203C,0xE3F1FF,0xEEE8FC,0x241F38)}
+    var stroke:NSColor {shade(0xE8BFD0,0x666389,0xB1CEE8,0xC5B6E3,0x75658E)}
+    var ink:NSColor {shade(0x392643,0xF7F3FF,0x1C3652,0x36294E,0xFAF6FF)}
+    var sub:NSColor {shade(0x7E6275,0xC1BFDE,0x536D86,0x67577E,0xD1C6E5)}
+    var icon:NSColor {shade(0xCD6089,0xFAD897,0x4A87C7,0x7853B8,0xE6CEFF)}
+    var track:NSColor {shade(0xEFDFE7,0x474965,0xCCDEEF,0xDED5EF,0x54486A)}
+    // Keep the light theme’s yellow label darker than the bar for legibility.
+    func warningRamp(_ n:Int,accent:NSColor)->NSGradient? {
+        guard self != .mist else{return nil}
+        switch QuotaTint.forRemaining(n) {
+        case .green:return nil
+        case .yellow:
+            if self == .blossom || self == .pearl {
+                return NSGradient(starting:color(0xFFB52E),ending:color(0xFFD458))
+            }
+            return NSGradient(starting:accent,ending:color(0xFFE7A2))
+        case .red:
+            if self == .blossom || self == .pearl {
+                return NSGradient(colorsAndLocations:(accent,0),(color(0xF85969),0.4),(color(0xFF8880),1))
+            }
+            return NSGradient(starting:accent,ending:color(0xFFB09A))
+        }
+    }
+    func tint(_ n:Int)->NSColor {
+        switch QuotaTint.forRemaining(n) {
+        case .green:return shade(0x12815F,0x77E4C0,0x08785E,0x096849,0x77E4C0)
+        case .yellow:return shade(0xC36D00,0xFFCB80,0xA16D00,0x894900,0xFFCF80)
+        case .red:return shade(0xD63C55,0xFF8891,0xC1324A,0xB01E40,0xFF96A8)
+        }
+    }
+}
+
+// Local AppKit coordinates, with the origin in the top left.
+enum BubblePainter {
+    static var lumen=Bundle.main.url(forResource:"lumen",withExtension:"png").flatMap{NSImage(contentsOf:$0)}
+    static func text(_ value:String,_ x:CGFloat,_ y:CGFloat,_ space:CGFloat,_ size:CGFloat,
+                     _ weight:NSFont.Weight,_ tint:NSColor,right:Bool=false) {
+        var font=NSFont.systemFont(ofSize:size,weight:weight)
+        var attrs:[NSAttributedString.Key:Any]=[.font:font,.foregroundColor:tint]
+        let str=value as NSString
+        let measured=str.size(withAttributes:attrs).width
+        if measured>space {
+            font=NSFont.systemFont(ofSize:max(9,size*space/measured-0.1),weight:weight)
+            attrs[.font]=font
+        }
+        let size=str.size(withAttributes:attrs)
+        str.draw(at:NSPoint(x:right ? x+space-size.width : x,y:y-size.height*0.5),withAttributes:attrs)
+    }
+    static func sparkle(_ x:CGFloat,_ y:CGFloat,_ r:CGFloat,_ tint:NSColor) {
+        let path=NSBezierPath()
+        for i in 0...3 {
+            let a=CGFloat(i)*CGFloat.pi/2
+            func p(_ t:CGFloat,_ f:CGFloat)->NSPoint{NSPoint(x:x+r*f*cos(t),y:y+r*f*sin(t))}
+            if i==0 {path.move(to:p(a,1))}
+            path.curve(to:p(a + .pi/2,1),controlPoint1:p(a,0.35),controlPoint2:p(a + .pi/2,0.35))
+        }
+        path.close();tint.setFill();path.fill()
+    }
+    static func symbol(_ style:BubbleStyle) {
+        let tint=style.icon
+        tint.setFill()
+        switch style {
+        case .blossom:
+            if let star=lumen {
+                NSGraphicsContext.saveGraphicsState()
+                let shadow=NSShadow()
+                shadow.shadowColor=color(0xAA3C76).withAlphaComponent(0.36)
+                shadow.shadowBlurRadius=1.4;shadow.shadowOffset=NSSize(width:0,height:-0.5)
+                shadow.set()
+                star.draw(in:NSRect(x:10.5,y:8,width:19,height:19),from:.zero,operation:.sourceOver,
+                          fraction:1,respectFlipped:true,hints:[.interpolation:NSImageInterpolation.high])
+                NSGraphicsContext.restoreGraphicsState()
+            } else {sparkle(19.5,17.5,7.5,tint)}
+        case .lunar:
+            let p=NSBezierPath()
+            p.move(to:NSPoint(x:20,y:10.5))
+            p.curve(to:NSPoint(x:26.2,y:20),controlPoint1:NSPoint(x:15,y:15),controlPoint2:NSPoint(x:20.8,y:22.5))
+            p.curve(to:NSPoint(x:20,y:10.5),controlPoint1:NSPoint(x:20.5,y:30.5),controlPoint2:NSPoint(x:4.9,y:14))
+            p.fill();sparkle(24.5,13.8,3.7,tint)
+        case .pearl,.violet:
+            let crystal=NSBezierPath()
+            crystal.move(to:NSPoint(x:19,y:9))
+            crystal.line(to:NSPoint(x:25,y:17))
+            crystal.line(to:NSPoint(x:19,y:26))
+            crystal.line(to:NSPoint(x:13,y:17))
+            crystal.close();crystal.fill()
+            sparkle(19,16.8,3.9,style.high)
+            sparkle(25,10.5,2.6,tint)
+        case .mist:
+            sparkle(18.2,18.4,7.4,tint);sparkle(24.7,12.2,3.8,tint)
+            sparkle(25.5,22.6,2,color(0x79ABC8))
+        }
+    }
+    static func clock(at y:CGFloat,tint:NSColor) {
+        let path=NSBezierPath(ovalIn:NSRect(x:13.5,y:y-4.5,width:9,height:9))
+        path.move(to:NSPoint(x:18,y:y-2.5))
+        path.line(to:NSPoint(x:18,y:y))
+        path.line(to:NSPoint(x:20,y:y+1.2))
+        path.lineWidth=0.95;path.lineCapStyle = .round;path.lineJoinStyle = .round
+        tint.setStroke();path.stroke()
+    }
+    static func draw(_ sample:Sample?,_ style:BubbleStyle,below:Bool=false,pointer:CGFloat?=width/2,side:Int=0,compact:Bool=false,delayed:Bool=false,
+                     now:Double=Date().timeIntervalSince1970) {
+        NSGraphicsContext.saveGraphicsState()
+        defer {NSGraphicsContext.restoreGraphicsState()}
+        if side>0 {let t=NSAffineTransform();t.translateX(by:tip,yBy:0);t.concat()}
+        if below {let t=NSAffineTransform();t.translateX(by:0,yBy:tip);t.concat()}
+        let bodyHeight=side==0 ? height-tip:(compact ? compactHeight:sideHeight)
+        let rect=NSRect(x:0.5,y:0.5,width:width-1,height:bodyHeight-1)
+        let radius:CGFloat=compact ? 13:17
+        let shape=NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius)
+        style.stroke.setStroke();shape.lineWidth=1
+        let gradient=NSGradient(starting:style.high,ending:style.low)!
+        gradient.draw(in:shape,angle:90);shape.stroke()
+        if let y=pointer,side != 0 {
+            let d:CGFloat=side<0 ? 1:-1,x=side<0 ? rect.maxX:rect.minX
+            let edge=NSBezierPath()
+            edge.move(to:NSPoint(x:x,y:y-10))
+            edge.curve(to:NSPoint(x:x+d*8.5,y:y),controlPoint1:NSPoint(x:x,y:y-6),controlPoint2:NSPoint(x:x+d*8.5,y:y-3))
+            edge.curve(to:NSPoint(x:x,y:y+10),controlPoint1:NSPoint(x:x+d*8.5,y:y+3),controlPoint2:NSPoint(x:x,y:y+6))
+            edge.lineWidth=1;edge.stroke()
+            edge.line(to:NSPoint(x:x-d,y:y+10));edge.line(to:NSPoint(x:x-d,y:y-10));edge.close()
+            NSGraphicsContext.saveGraphicsState()
+            edge.addClip();gradient.draw(in:rect.insetBy(dx:-tip,dy:0),angle:90)
+            NSGraphicsContext.restoreGraphicsState()
+        } else if let x=pointer{
+            let sign:CGFloat=below ? -1:1, y=below ? rect.minY:rect.maxY
+            let p=NSBezierPath();p.move(to:.init(x:x-10,y:y))
+            p.curve(to:.init(x:x,y:y+sign*8.5),controlPoint1:.init(x:x-6,y:y),controlPoint2:.init(x:x-3,y:y+sign*8.5))
+            p.curve(to:.init(x:x+10,y:y),controlPoint1:.init(x:x+3,y:y+sign*8.5),controlPoint2:.init(x:x+6,y:y))
+            p.lineWidth=1;p.stroke()
+            p.line(to:.init(x:x+10,y:y-sign));p.line(to:.init(x:x-10,y:y-sign));p.close()
+            (below ? style.high:style.low).setFill();p.fill()
+        }
+        NSGraphicsContext.saveGraphicsState()
+        if compact {let t=NSAffineTransform();t.translateX(by:0,yBy:-5);t.concat()}
+        symbol(style)
+        NSGraphicsContext.restoreGraphicsState()
+        let right=width-13
+        let headerY:CGFloat=compact ? 12.5:17.2
+        text(usageTitle(sample?.quota?.plan_type),32,headerY,right-116,compact ? 12:14,.semibold,style.ink)
+        guard let sample=sample else{
+            text("暂无用量记录",13,compact ? 34:67,right-13,12.5,.medium,style.ink)
+            text("右键气泡设置隐私与授权",13,compact ? 54:91,right-13,11,.regular,style.sub);return
+        }
+        let date=Date(timeIntervalSince1970:sample.stamp)
+        let fmt=DateFormatter();fmt.dateFormat=sample.live ? "'查询' HH:mm":"'本地' HH:mm"
+        text(sample.live ? fmt.string(from:date):"本地·账户未确认",right-92,headerY+0.5,92,10.5,.regular,style.sub,right:true)
+        for (i,q) in [sample.quota?.primary,sample.quota?.secondary].enumerated() {
+            let barWidth=compact ? (width-44)/2:right-13
+            let x:CGFloat=compact && i==1 ? right-barWidth:13
+            let y:CGFloat=compact ? 29:(side==0 ? 40+CGFloat(i)*55:37+CGFloat(i)*49)
+            let lineY=compact ? 51:y+(side==0 ? 28:25)
+            text(q?.label ?? (i==0 ? "短期额度":"长期额度"),x,y,compact ? 36:46,compact ? 10.8:11.8,.semibold,style.ink)
+            guard let q=q,let remaining=q.remaining(at:now) else{
+                if compact {text("本次未返回用量",x,lineY,barWidth,10.5,.regular,style.sub)}
+                else {text("本次未返回用量",65,y,right-65,11,.regular,style.sub,right:true)}
+                continue
+            }
+            let pending=q.estimated(at:now)
+            let accent=style.tint(remaining)
+            let detail=pending ? (delayed ? "稍后自动重试":"正在同步") : q.resetTime(at:now)
+            if compact {
+                text(q.countdown(at:now),x,lineY,barWidth,10.2,.regular,style.sub)
+                text(detail,x,64,barWidth,10,.regular,style.sub)
+            } else {
+                clock(at:lineY,tint:style.sub)
+                text(q.countdown(at:now),27,lineY,right-127,10.5,.regular,style.sub)
+                text(detail,right-92,lineY,92,10.5,.regular,style.sub,right:true)
+            }
+            let caption=q.balanceLabel(at:now,delayed:delayed)
+            let space:CGFloat=compact ? barWidth-40:116
+            text(caption,x+barWidth-space,y-0.5,space,compact ? 11.5:(pending ? 11.5:12.8),.semibold,pending && delayed ? style.sub:accent,right:true)
+            func bar(_ length:CGFloat,_ fill:NSColor,_ gradient:NSGradient?=nil){
+                let thickness:CGFloat=compact ? 4:5
+                let r=min(thickness/2,length/2)
+                let path=NSBezierPath(roundedRect:.init(x:x,y:y+(compact ? 9:10),width:length,height:thickness),xRadius:r,yRadius:r)
+                if let gradient=gradient {
+                    gradient.draw(in:path,angle:0)
+                } else {
+                    fill.setFill();path.fill()
+                }
+            }
+            bar(barWidth,style.track)
+            if pending {
+                // A lighter bar distinguishes the reset baseline from a server reading.
+                bar(barWidth,accent.withAlphaComponent(delayed ? 0.24:0.56))
+            } else if remaining>0 {
+                bar(barWidth*CGFloat(remaining)/100,accent,style.warningRamp(remaining,accent:accent))
+            }
+        }
+    }
+}
