@@ -6,18 +6,23 @@ English · [简体中文](README.md)
 
 ## Animated pet and quota card previews
 
-<table>
-  <tr>
-    <td align="center"><strong>Remielle</strong><br><img src="docs/preview-remielle.gif" width="420" alt="Remielle animated quota card preview"></td>
-    <td align="center"><strong>Xiaobai A · Standing</strong><br><img src="docs/preview-xiaobai-a.gif" width="420" alt="Xiaobai A · Standing animated quota card preview"></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Xiaobai B · Mist violet</strong><br><img src="docs/preview-xiaobai-b.gif" width="420" alt="Xiaobai B · Mist violet animated quota card preview"></td>
-    <td align="center"><strong>Xiaobai C · Seated</strong><br><img src="docs/preview-xiaobai-c.gif" width="420" alt="Xiaobai C · Seated animated quota card preview"></td>
-  </tr>
-</table>
+**Remielle · Working**
 
-<sub>Four 8-second loops combine the existing character animation frames and current AppKit light/dark quota cards to illustrate working, waiting for approval, completed, waving and idle states. Quotas and reset times are synthetic examples, not real account data; these are offline composites, not live account recordings. See <a href="NOTICE.md">attribution and asset-use restrictions</a>.</sub>
+![Remielle · Working · animated quota card preview](docs/preview-remielle.gif)
+
+**Xiaobai A · Wave**
+
+![Xiaobai A · Wave · animated quota card preview](docs/preview-xiaobai-a.gif)
+
+**Xiaobai B · Completed**
+
+![Xiaobai B · Completed · animated quota card preview](docs/preview-xiaobai-b.gif)
+
+**Xiaobai C · Waiting**
+
+![Xiaobai C · Waiting · animated quota card preview](docs/preview-xiaobai-c.gif)
+
+<sub>One short loop per character, with light and dark quota cards. Quotas and times are synthetic examples, not live account recordings. See <a href="NOTICE.md">attribution and asset-use restrictions</a>.</sub>
 
 ## Features
 
