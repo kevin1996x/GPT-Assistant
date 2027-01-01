@@ -1,0 +1,14 @@
+GPT Assistant
+
+安装或升级：解压后双击 install.command。
+如果 Codex 尚未打开，请先打开，再按需双击 scripts/show-card.command。
+无需管理员密码；升级保留已有设置与暂停状态，不修改桌宠。
+首次使用且缺少原生桌宠时，可将安装包 pets/ 中所选角色的完整目录复制到 ~/.codex/pets/，在 Codex 设置中选用；已有桌宠无需重复导入。
+
+Install or upgrade: extract and double-click install.command.
+If Codex is closed, open it, then double-click scripts/show-card.command if needed.
+No administrator password is required. Existing settings and pets are preserved.
+
+请从项目正式发布页获取安装包并核对校验值。
+Download only from the project release page and verify its published checksum.
+本地签名不等于 Apple 公证 / Local signing is not Apple notarization.

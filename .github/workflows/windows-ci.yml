@@ -1,7 +1,7 @@
 name: Windows release validation
 on:
   push:
-    branches: [windows-dev, release-1.1-dev]
+    branches: [windows-dev, release-1.1-dev, release-1.2-dev]
     paths:
       - 'Windows/**'
       - '.github/workflows/windows-ci.yml'
@@ -76,5 +76,5 @@ jobs:
             Windows/artifacts/*.zip
             Windows/artifacts/SHA256SUMS.txt
             Windows/artifacts/preview/*.png
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error

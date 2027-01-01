@@ -6,6 +6,18 @@ public sealed record CardTriggerSettings(bool Completion=true, bool PetClick=tru
         ? this : this with { IntervalMinutes=15 };
 }
 
+/// <summary>Local floating clicks and consented native-window clicks share one preference.</summary>
+public static class PetClickAccess
+{
+    public static bool IsEnabled(CardTriggerSettings triggers, PrivacyOptions privacy, bool native) =>
+        triggers.PetClick && (!native || privacy.Mouse);
+
+    public static bool MonitorNative(CardTriggerSettings triggers, PrivacyOptions privacy, bool native) =>
+        native && IsEnabled(triggers,privacy,native);
+
+    public static PrivacyOptions Revoke(PrivacyOptions privacy) => privacy with { Mouse=false };
+}
+
 public enum CardTrigger { Completion, PetClick, Timer, Explicit }
 public readonly record struct CardDecision(bool Show, bool Refresh);
 

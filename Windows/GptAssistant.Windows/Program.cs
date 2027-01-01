@@ -84,7 +84,7 @@ internal sealed class AppController : IDisposable
         _pulse = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
         _pulse.Tick += (_, _) => Tick();
         ConfigureSessions();
-        _motion?.Reset(greet: _settings.Motion && _settings.Floating);
+        _motion?.Reset(greet: _settings.Floating);
         ConfigureMouse();
         _pulse.Start();
     }
@@ -111,6 +111,7 @@ internal sealed class AppController : IDisposable
     {
         _settings=_settings with { CardTriggers=options.Normalize() };
         _cardTriggers.Configure(_settings.CardTriggers,MonotonicNow);
+        ConfigureMouse();
         Persist();
     }
 
@@ -147,11 +148,11 @@ internal sealed class AppController : IDisposable
     {
         var old = _tray.ContextMenuStrip;
         var menu = new Forms.ContextMenuStrip();
-        void Add(string title, Action action, bool check = false, bool checkedValue = false, bool enabled = true)
+        void Add(string title, Action action, bool check = false, bool checkedValue = false, bool enabled = true, Forms.ToolStripMenuItem? group = null)
         {
             var item = new Forms.ToolStripMenuItem(title) { Checked = check && checkedValue, Enabled = enabled };
             item.Click += (_, _) => _app.Dispatcher.BeginInvoke(action);
-            menu.Items.Add(item);
+            (group?.DropDownItems ?? menu.Items).Add(item);
         }
         Add("显示用量卡", () => TriggerCard(CardTrigger.Explicit));
         var triggers=new Forms.ToolStripMenuItem("用量卡弹出方式");
@@ -162,7 +163,7 @@ internal sealed class AppController : IDisposable
             triggers.DropDownItems.Add(item);
         }
         TriggerOption("任务完成时", ()=>SetCardTriggers(_settings.CardTriggers with { Completion=!_settings.CardTriggers.Completion }),_settings.CardTriggers.Completion);
-        TriggerOption("点击桌宠时", ()=>SetCardTriggers(_settings.CardTriggers with { PetClick=!_settings.CardTriggers.PetClick }),_settings.CardTriggers.PetClick);
+        TriggerOption("点击桌宠时", TogglePetClick, PetClickEnabled);
         TriggerOption("按时间间隔", ()=>SetCardTriggers(_settings.CardTriggers with { Timed=!_settings.CardTriggers.Timed }),_settings.CardTriggers.Timed);
         var intervals=new Forms.ToolStripMenuItem("定时间隔");
         foreach(int minutes in TimerIntervals)
@@ -176,15 +177,16 @@ internal sealed class AppController : IDisposable
         intervals.DropDownItems.Add(custom);triggers.DropDownItems.Add(intervals);menu.Items.Add(triggers);
         menu.Closed+=(_,_)=>_app.Dispatcher.BeginInvoke(new Action(ExtendVisibleCard));
         Add("显示独立浮动桌宠", ToggleFloating, true, FloatingVisible);
-        Add("任务动画", () => { _settings = _settings with { Motion = !_settings.Motion }; Persist(); }, true, _settings.Motion);
-        var match = new Forms.ToolStripMenuItem("匹配角色");
+        var match = new Forms.ToolStripMenuItem("匹配桌宠");
+        var white = new Forms.ToolStripMenuItem("小白") { Checked = _settings.Profile != "remielle" };
         foreach (var character in Profiles.All)
         {
             var item = new Forms.ToolStripMenuItem(character.Name) { Checked = _settings.Profile == character.Id };
             var id = character.Id;
             item.Click += (_, _) => _app.Dispatcher.BeginInvoke(new Action(() => SelectProfile(id)));
-            match.DropDownItems.Add(item);
+            (id == "remielle" ? match : white).DropDownItems.Add(item);
         }
+        match.DropDownItems.Add(white);
         menu.Items.Add(match);
         var theme = new Forms.ToolStripMenuItem("外观主题");
         foreach (var option in new[] { ("system","跟随系统"), ("light","浅色"), ("dark","深色") })
@@ -196,8 +198,14 @@ internal sealed class AppController : IDisposable
         }
         menu.Items.Add(theme);
         menu.Items.Add(new Forms.ToolStripSeparator());
-        Add("校准已验证 Codex 桌宠（4 秒后取鼠标位置）", BeginCalibration, enabled: !_calibrating);
-        Add("清除原生桌宠校准", ClearTarget, enabled: _target is not null);
+        var data = new Forms.ToolStripMenuItem("用量数据与授权");
+        Add("本地会话日志", ToggleSessions, true, _settings.Privacy.Sessions, group: data);
+        Add("在线只读额度", ToggleOnline, true, _settings.Privacy.Online, group: data);
+        Add("选择签名 Codex CLI", SelectCli, group: data);
+        menu.Items.Add(data);
+        var advanced = new Forms.ToolStripMenuItem("高级：原生桌宠");
+        Add("校准已验证 Codex 桌宠（4 秒后取鼠标位置）", BeginCalibration, enabled: !_calibrating, group: advanced);
+        Add("清除原生桌宠校准", ClearTarget, enabled: _target is not null, group: advanced);
         var sizing = new Forms.ToolStripMenuItem("原生校准大小");
         foreach (int size in new[] { 72, 96, 112, 144, 180, 224 })
         {
@@ -205,13 +213,9 @@ internal sealed class AppController : IDisposable
             item.Click += (_, _) => _app.Dispatcher.BeginInvoke(new Action(() => { _petSize = size; ClearTarget(); BeginCalibration(); }));
             sizing.DropDownItems.Add(item);
         }
-        menu.Items.Add(sizing);
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        Add("本地会话日志（默认关闭）", ToggleSessions, true, _settings.Privacy.Sessions);
-        Add("在线只读额度（默认关闭）", ToggleOnline, true, _settings.Privacy.Online);
-        Add("选择签名 Codex CLI", SelectCli);
-        Add("鼠标桌宠联动（默认关闭）", ToggleMouse, true, _settings.Privacy.Mouse);
-        Add("窗口局部屏幕采样（默认关闭）", ToggleScreen, true, _settings.Privacy.Screen);
+        advanced.DropDownItems.Add(sizing);
+        Add("窗口局部屏幕采样", ToggleScreen, true, _settings.Privacy.Screen, group: advanced);
+        menu.Items.Add(advanced);
         menu.Items.Add(new Forms.ToolStripSeparator());
         Add("登录时启动（仅当前用户）", ToggleStartup, true, StartupPreference.Enabled());
         Add("退出 GPT Assistant", () => _app.Shutdown());
@@ -224,11 +228,11 @@ internal sealed class AppController : IDisposable
     private void BuildCardMenu(FrameworkElement element)
     {
         var menu = new ContextMenu();
-        void Add(string label, Action action, bool check = false, bool checkValue = false)
+        void Add(string label, Action action, bool check = false, bool checkValue = false, MenuItem? group = null, bool enabled = true)
         {
-            var item = new MenuItem { Header = label, IsCheckable = check, IsChecked = checkValue };
+            var item = new MenuItem { Header = label, IsCheckable = check, IsChecked = checkValue, IsEnabled = enabled };
             item.Click += (_, _) => action();
-            menu.Items.Add(item);
+            (group?.Items ?? menu.Items).Add(item);
         }
         Add("显示/刷新额度卡", () => TriggerCard(CardTrigger.Explicit));
         var triggers=new MenuItem { Header="用量卡弹出方式" };
@@ -238,7 +242,7 @@ internal sealed class AppController : IDisposable
             item.Click+=(_,_)=>action();triggers.Items.Add(item);
         }
         TriggerOption("任务完成时", ()=>SetCardTriggers(_settings.CardTriggers with { Completion=!_settings.CardTriggers.Completion }),_settings.CardTriggers.Completion);
-        TriggerOption("点击桌宠时", ()=>SetCardTriggers(_settings.CardTriggers with { PetClick=!_settings.CardTriggers.PetClick }),_settings.CardTriggers.PetClick);
+        TriggerOption("点击桌宠时", TogglePetClick, PetClickEnabled);
         TriggerOption("按时间间隔", ()=>SetCardTriggers(_settings.CardTriggers with { Timed=!_settings.CardTriggers.Timed }),_settings.CardTriggers.Timed);
         var intervals=new MenuItem { Header="定时间隔" };
         foreach(int minutes in TimerIntervals)
@@ -250,13 +254,15 @@ internal sealed class AppController : IDisposable
         custom.Click+=(_,_)=>SetCustomInterval();intervals.Items.Add(custom);triggers.Items.Add(intervals);menu.Items.Add(triggers);
         menu.Closed+=(_,_)=>ExtendVisibleCard();
         Add("独立浮动桌宠", ToggleFloating, true, FloatingVisible);
-        var profiles = new MenuItem { Header = "匹配角色" };
+        var profiles = new MenuItem { Header = "匹配桌宠" };
+        var white = new MenuItem { Header = "小白" };
         foreach (var character in Profiles.All)
         {
             var id = character.Id;
             var item = new MenuItem { Header = character.Name, IsCheckable = true, IsChecked = _settings.Profile == id };
-            item.Click += (_, _) => SelectProfile(id); profiles.Items.Add(item);
+            item.Click += (_, _) => SelectProfile(id); (id == "remielle" ? profiles : white).Items.Add(item);
         }
+        profiles.Items.Add(white);
         menu.Items.Add(profiles);
         var themes = new MenuItem { Header = "外观" };
         foreach (var option in new[] { ("system","跟随系统"), ("light","浅色"), ("dark","深色") })
@@ -266,12 +272,16 @@ internal sealed class AppController : IDisposable
             item.Click += (_, _) => SelectTheme(id); themes.Items.Add(item);
         }
         menu.Items.Add(themes);
-        Add("任务动画", () => { _settings = _settings with { Motion = !_settings.Motion }; Persist(); }, true, _settings.Motion);
         menu.Items.Add(new Separator());
-        Add("隐私：本地会话", ToggleSessions, true, _settings.Privacy.Sessions);
-        Add("隐私：在线额度", ToggleOnline, true, _settings.Privacy.Online);
-        Add("隐私：鼠标联动", ToggleMouse, true, _settings.Privacy.Mouse);
-        Add("隐私：局部屏幕", ToggleScreen, true, _settings.Privacy.Screen);
+        var data = new MenuItem { Header = "用量数据与授权" };
+        Add("本地会话日志", ToggleSessions, true, _settings.Privacy.Sessions, group: data);
+        Add("在线只读额度", ToggleOnline, true, _settings.Privacy.Online, group: data);
+        Add("选择签名 Codex CLI", SelectCli, group: data);
+        menu.Items.Add(data);
+        var advanced = new MenuItem { Header = "高级：原生桌宠" };
+        Add("窗口局部屏幕采样", ToggleScreen, true, _settings.Privacy.Screen, group: advanced);
+        Add("清除原生桌宠校准", ClearTarget, group: advanced, enabled: _target is not null);
+        menu.Items.Add(advanced);
         Add("关闭用量卡", () => _card.Hide());
         Add("退出", () => _app.Shutdown());
         element.ContextMenu = menu;
@@ -335,7 +345,13 @@ internal sealed class AppController : IDisposable
         if (result is null) { Notify("无法核验目标窗口签名或定位；请使用独立浮动桌宠"); BuildMenus(); return; }
         _target?.Dispose(); _target = result;
         _useNative = true;
-        _floating.Hide(); ConfigureMouse(); BuildMenus();
+        _floating.Hide();
+        if (_settings.CardTriggers.PetClick && !_settings.Privacy.Mouse && ConfirmNativeClick() && _useNative && _target == result)
+        {
+            _settings = _settings with { Privacy = _settings.Privacy with { Mouse = true } };
+            Persist();
+        }
+        ConfigureMouse(); BuildMenus();
         Notify("原生桌宠已校准 · 位置可通过托盘重设");
     }
 
@@ -349,7 +365,7 @@ internal sealed class AppController : IDisposable
     private void ToggleSessions()
     {
         bool enabled = !_settings.Privacy.Sessions;
-        if (enabled && !Confirm("开启后，只读取本机 Codex sessions 目录中有界日志片段，用于任务状态与历史额度。日志可能含正文；本助手不保留或上传正文。历史数据可能并非当前账号。是否授权？")) return;
+        if (enabled && !Confirm("开启后，只读取本机 Codex sessions 目录中有界日志片段，用于任务状态、自动任务动作与历史额度。日志可能含正文；本助手不保留或上传正文。历史数据可能并非当前账号。是否授权？")) return;
         _settings = _settings with { Privacy = _settings.Privacy with { Sessions = enabled } };
         ConfigureSessions(); Persist();
     }
@@ -465,20 +481,32 @@ internal sealed class AppController : IDisposable
         RefreshCard();
     }
 
-    private void ToggleMouse()
+    private bool PetClickEnabled => PetClickAccess.IsEnabled(_settings.CardTriggers,_settings.Privacy,_useNative);
+
+    private bool ShouldMonitorNativeClick => !_disposed && _target is not null &&
+        PetClickAccess.MonitorNative(_settings.CardTriggers,_settings.Privacy,_useNative);
+
+    private bool ConfirmNativeClick() => Confirm("开启点击原生桌宠弹卡需被动监听全局左键按下、拖动及松开；只在已验证并校准的 Codex 桌宠窗口及角色轮廓内响应。不会拦截鼠标、监听键盘或保存点击。独立浮动桌宠点击不需要此授权；取消勾选「点击桌宠时」可撤销。是否授权？");
+
+    private void TogglePetClick()
     {
-        bool enabled = !_settings.Privacy.Mouse;
-        if (enabled && !Confirm("开启后被动监听全局左键按下、拖动及松开；只在已验证并校准的 Codex 桌宠窗口及角色轮廓内响应。不会拦截鼠标、监听键盘或保存点击。独立浮动桌宠点击不需要授权。是否开启？")) return;
-        _settings = _settings with { Privacy = _settings.Privacy with { Mouse = enabled } };
-        ConfigureMouse(); Persist();
+        bool enabled = !PetClickEnabled;
+        if (!enabled)
+            _settings = _settings with { Privacy = PetClickAccess.Revoke(_settings.Privacy) };
+        else if (_useNative && !_settings.Privacy.Mouse)
+        {
+            if (!ConfirmNativeClick() || !_useNative || _target is null) { BuildMenus(); return; }
+            _settings = _settings with { Privacy = _settings.Privacy with { Mouse = true } };
+        }
+        SetCardTriggers(_settings.CardTriggers with { PetClick = enabled });
     }
 
     private void ConfigureMouse()
     {
         _mouse?.Dispose(); _mouse = null;
-        if (!_settings.Privacy.Mouse || _disposed || _target is null || !_useNative) return;
+        if (!ShouldMonitorNativeClick) return;
         _mouse = new MouseMonitor(() => _target?.WindowMatches() == true ? (_target.Window, _pet) : (IntPtr.Zero, null),
-            () => _app.Dispatcher.BeginInvoke(new Action(() => { if (_settings.Privacy.Mouse && !_disposed) TriggerCard(CardTrigger.PetClick); })),
+            () => _app.Dispatcher.BeginInvoke(new Action(() => { if (ShouldMonitorNativeClick) TriggerCard(CardTrigger.PetClick); })),
             p => _pet is PixelRect rect && _art?.Hit(rect, p) == true);
         if (!_mouse.IsRunning) _status = "鼠标监听不可用 · 托盘手动显示";
     }
@@ -561,18 +589,18 @@ internal sealed class AppController : IDisposable
                 _status = _settings.Floating ? "匹配窗口已关闭 · 已恢复浮动桌宠" : "匹配窗口已关闭 · 托盘手动显示";
             }
             _pet = _useNative ? _target?.Bounds() : null;
-            if (_settings.Privacy.Mouse && _useNative && _target is not null && _mouse is null) ConfigureMouse();
-            if ((!_settings.Privacy.Mouse || !_useNative || _target is null) && _mouse is not null) ConfigureMouse();
+            if (ShouldMonitorNativeClick && _mouse is null) ConfigureMouse();
+            if (!ShouldMonitorNativeClick && _mouse is not null) ConfigureMouse();
             if (_card.IsVisible && !MenuOpen) PositionCard();
         }
         if (_art is not null && _motion is not null)
         {
             if (FloatingVisible)
             {
-                var pose = _settings.Motion ? _motion.Current(now, visible: true) : new MotionPose(0, 0);
-                if (_settings.Motion && _floating.DragMotion is MotionKind moving)
+                var pose = _motion.Current(now, visible: true);
+                if (_floating.DragMotion is MotionKind moving)
                     pose = _art.Timing.Frame(moving, TimeSpan.FromMilliseconds(Environment.TickCount64 % 60000));
-                else if (_settings.Motion && pose.Row == 0 && _floating.HoverDirection is int direction)
+                else if (pose.Row == 0 && _floating.HoverDirection is int direction)
                     pose = new MotionPose(9 + direction / 8, direction % 8);
                 var image = Frame(pose, now);
                 if (image is not null)
@@ -586,7 +614,7 @@ internal sealed class AppController : IDisposable
             {
                 _floating.Hide();
                 var pose = _motion.Current(now, visible: _pet is not null);
-                if (_settings.Motion && _settings.Privacy.Sessions && _pet is PixelRect rect && pose.Row != 0 &&
+                if (_settings.Privacy.Sessions && _pet is PixelRect rect && pose.Row != 0 &&
                     Frame(pose, now) is { } image)
                 {
                     _art.SetHitFrame(image); _overlay.Present(image, rect);
@@ -662,6 +690,12 @@ internal static class SelfTest
             var changed=new AppSettings { CardTriggers=new CardTriggerSettings(false,true,true,30) };
             if(System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(changed))?.CardTriggers!=changed.CardTriggers)
                 throw new InvalidOperationException("independent card trigger settings round trip");
+            var oldMotion=System.Text.Json.JsonSerializer.Deserialize<AppSettings>("""{"Motion":false,"Privacy":{"Sessions":true}}""");
+            if(oldMotion?.Privacy.Sessions != true || oldMotion.Privacy.Mouse || oldMotion.Privacy.Online || oldMotion.Privacy.Screen ||
+                System.Text.Json.JsonSerializer.Serialize(oldMotion).Contains("\"Motion\""))
+                throw new InvalidOperationException("legacy motion removed without broadening consent");
+            if (Profiles.All.Where(p => p.Id != "remielle").Any(p => Profiles.CardLabel(p.Id) != "小白") ||
+                Profiles.CardLabel("remielle") != "小蕾米") throw new InvalidOperationException("shared card identity");
             var privacy = new PrivacyOptions();
             if (privacy.Sessions || privacy.Online || privacy.Mouse || privacy.Screen) throw new InvalidOperationException("privacy defaults");
             var click = new ClickFilter();

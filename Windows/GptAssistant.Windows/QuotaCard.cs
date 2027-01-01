@@ -111,7 +111,7 @@ internal sealed class QuotaCard : PassiveWindow
     public void Refresh(QuotaSnapshot? snapshot, string profile, string status, DateTimeOffset now, bool delayed)
     {
         _plan.Text = "◇  " + Plan(snapshot?.Limits.PlanType);
-        _profile.Text = Profiles.Label(profile);
+        _profile.Text = Profiles.CardLabel(profile);
         _source.Text = snapshot is null ? "暂无额度数据" : (snapshot.Live ? "在线只读额度" : "本地历史额度 · 可能并非当前账号") + "  " + snapshot.Timestamp.ToLocalTime().ToString("HH:mm:ss");
         _status.Text = status;
         RefreshRow(_short, snapshot?.Limits.Primary, now, delayed);

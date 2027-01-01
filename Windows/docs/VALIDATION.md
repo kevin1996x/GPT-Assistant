@@ -13,3 +13,7 @@
 - Physical Windows x64 final core acceptance: the owner explicitly enabled online quota and local sessions; the read-only signed CLI query returned fresh quota, and bounded local historical quota parsing succeeded. The owner confirmed the displayed card was normal. A single read-only local test task returned OK; the actual session was parsed with the original authorization timestamp and yielded Start + Complete events and quota metadata. An isolated synthetic-file test of the production SessionPump on the physical device delivered Start=1 and Complete=1. No private account values or conversation text were recorded.
 
 Core x64 acceptance is complete. Physical ARM64, native-host calibration, global mouse/screen opt-ins, arbitrary DPI/monitor arrangements, and all installation/startup/upgrade scenarios are not fully verified on physical machines. Native pet support depends on the host; the independent floating pet is the supported fallback. The application is not Authenticode-signed.
+
+### Settings regression
+
+The core suite covers local floating clicks without mouse consent, native click monitoring only with explicit consent and the trigger enabled, and click revocation without changing the other privacy grants. The offline WPF self-test checks legacy motion settings migration and a shared Xiaobai card label while loading each matching role atlas. Actual Windows native calibration, consent dialogs, click hooks, and UI interaction still require Windows validation.

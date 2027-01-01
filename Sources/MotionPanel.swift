@@ -73,7 +73,7 @@ private final class Stage:NSView {
 }
 
 final class MotionPanel {
-    static let disabledKey="disableMotion"
+    static let legacyDisabledKey="disableMotion"
     static let launchKey="remielleGreetedHost"
     private var atlas:Atlas?
     private(set) var profile:PetProfile
@@ -90,7 +90,6 @@ final class MotionPanel {
     private var lastCenter:NSPoint?
     private var redrawing=false
     private let prefs:UserDefaults
-    private var enabled:Bool {!prefs.bool(forKey:Self.disabledKey)}
     private var now:Double {ProcessInfo.processInfo.systemUptime}
     static func hostKey()->String? {
         guard let hostApp=NSRunningApplication.runningApplications(withBundleIdentifier:host).first(where:{!$0.isTerminated}) else{return nil}
@@ -107,7 +106,6 @@ final class MotionPanel {
         }).first else{return nil}
         atlas=Atlas(pet);self.launch=launch;prefs=preferences
         clock=MotionClock(rhythm,greet:allowGreeting && atlas != nil &&
-                         !preferences.bool(forKey:Self.disabledKey) &&
                          preferences.string(forKey:Self.launchKey) != launch)
         panel.isReleasedWhenClosed=false;panel.isOpaque=false;panel.hasShadow=false
         panel.hidesOnDeactivate=false;panel.backgroundColor = .clear
@@ -129,7 +127,7 @@ final class MotionPanel {
     }
     func restartIfNeeded(){
         if let key=Self.hostKey(),key != launch {
-            launch=key;clock=MotionClock(clock.sheet,greet:enabled && atlas != nil)
+            launch=key;clock=MotionClock(clock.sheet,greet:atlas != nil)
         }
         refresh()
     }
@@ -141,8 +139,8 @@ final class MotionPanel {
     }
     func stop(){timer?.invalidate();timer=nil;panel.orderOut(nil)}
     func refresh(){
-        // Disabling the overlay hides it without losing in-flight jobs.
-        if !enabled || atlas == nil {_=clock.frame(now,visible:false)}
+        // An unavailable character remains hidden without losing in-flight jobs.
+        if atlas == nil {_=clock.frame(now,visible:false)}
         timer?.invalidate();timer=nil
         tick()
     }
@@ -162,7 +160,7 @@ final class MotionPanel {
         guard !redrawing else{return}
         redrawing=true;defer{redrawing=false}
         timer=nil
-        guard let atlas=atlas,enabled,clock.busy else{panel.orderOut(nil);return}
+        guard let atlas=atlas,clock.busy else{panel.orderOut(nil);return}
         if paused && NSEvent.pressedMouseButtons & 1 == 0 {paused=false}
         var center:NSPoint?
         if !paused,anchor.placement() != nil {center=anchor.motionCenter}
@@ -197,31 +195,29 @@ final class MotionPanel {
     static func checkContinuity(_ prefs:UserDefaults)->Bool {
         defer {
             prefs.removeObject(forKey:PetProfile.key)
-            prefs.removeObject(forKey:disabledKey)
+            prefs.removeObject(forKey:legacyDisabledKey)
         }
         prefs.set("removed-profile",forKey:PetProfile.key)
         let unknown=PetProfile.read(prefs)
         let noFallback=unknown != .remielle && unknown.asset("mask.png")==nil
-        prefs.set(true,forKey:disabledKey)
+        prefs.set(true,forKey:legacyDisabledKey)
         guard let item=MotionPanel("simulation",preferences:prefs,allowGreeting:false) else{return false}
         item.panel.alphaValue=0
         let missing=item.atlas==nil
         item.receive(.start("job"))
         item.receive(.ask("job"))
         item.switchTo(.seat)
-        prefs.set(false,forKey:disabledKey)
         item.refresh()
-        let waiting=item.clock.frame(item.now,visible:true)?.row==6
-        prefs.set(true,forKey:disabledKey)
+        let waiting=item.timer?.isValid == true && item.clock.frame(item.now,visible:true)?.row==6
+        prefs.set(true,forKey:legacyDisabledKey)
         item.refresh()
         item.receive(.reply("job"))
         item.switchTo(.b2)
-        prefs.set(false,forKey:disabledKey)
         item.refresh()
-        let working=item.clock.frame(item.now,visible:true)?.row==7
+        let working=item.timer?.isValid == true && item.clock.frame(item.now,visible:true)?.row==7
         item.receive(.cancel("job"))
         let ok=noFallback && missing && waiting && working && !item.clock.busy
-        print("Unknown, missing, waiting, work, cancel",noFallback,missing,waiting,working,!item.clock.busy)
+        print("Unknown, missing, waiting, work, cancel (legacy disable ignored)",noFallback,missing,waiting,working,!item.clock.busy)
         return ok
     }
     func checkProfile(_ directory:URL){

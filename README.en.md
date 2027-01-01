@@ -27,10 +27,10 @@ English · [简体中文](README.md)
 ## Features
 
 - Independent five-hour and weekly quota bars, local reset times, countdowns, retry/backoff and themes.
-- Local task animation and profile selection for four character layouts; click, drag and long-press handling.
+- Task animation is automatic after local-session consent. Two quota-card themes; the Xiaobai family shares one palette while retaining exact A/B/C motion profiles.
 - Configurable quota-card triggers: task completion, pet click, and a timer, independently enabled; five-second display and notification avoidance.
 - Optional read-only quota query using a verified, installed Codex CLI.
-- Four separately opt-in privacy controls, off by default.
+- Two common data permissions, both off by default; click linking requests consent at its trigger, with screen detection in advanced settings.
 
 ## Platform support
 
@@ -44,32 +44,26 @@ The independent Windows pet does not require native pet loading. Optional native
 
 From [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest):
 
-- `GPT-Assistant-1.1.0-macOS-arm64.zip`: Mac companion and four matching atlases.
-- `GPT-Assistant-1.1.0-win-x64.zip`: Windows x64 companion (Intel / AMD).
+- `GPT-Assistant-1.2.0-macOS-arm64.zip`: Mac companion, four matching atlases and optional native-pet directories.
+- `GPT-Assistant-1.2.0-win-x64.zip`: Windows x64 companion (Intel / AMD).
 - `remielle-codex-v2.zip`, `xiaobai-a.zip`, `xiaobai-b.zip`, `xiaobai-c.zip`: native Codex v2 pet resources. See [pets](pets/).
 - `SHA256SUMS.txt`: verify each archive.
 
 ## Install and use on macOS
 
-1. Extract a pet ZIP and copy the directory containing `pet.json` and `spritesheet.webp` to `~/.codex/pets/`. Back up existing matching directories. Open Codex Settings → Pets, refresh and select the pet.
-2. Extract the helper ZIP. Double-click `install.command` or run the following commands **from the extracted folder** while Codex is running:
+Extract the Mac helper ZIP and double-click `install.command` while Codex is running. The same entry point installs or upgrades, validates the app, backs up the old helper, and retains existing preferences and the user-level launch service. No administrator access is needed. Existing native pets are not overwritten or duplicated; new users may copy the chosen character directory from the included `pets/` to `~/.codex/pets/` and select it in Codex Settings → Pets.
 
-```bash
-bash scripts/install.sh
-bash scripts/resume.command
-bash scripts/show-card.command
-```
+Right-click the quota card to match Remielle or an exact Xiaobai A/B/C variant (all Xiaobai cards share the same palette). Enable online quota and local task state as needed under Data & Privacy; task animation follows local-session authorization automatically. Enabling native pet click in the card display settings obtains mouse consent only if needed; disabling it stops the listener. Optional screen avoidance is in Advanced. Cards dismiss after about five seconds.
 
-3. Right-click the card and match your active pet. In the privacy permissions menu, enable each needed feature explicitly. Click the pet or run the show-card script; cards dismiss after about five seconds.
-4. Use `stop.command` and `resume.command` to suspend/restart the helper; choose color appearance or animation from its card. For existing installations see [upgrade/uninstall](docs/INSTALL.md).
+If Codex is not running, open it and use `show-card.command` as the manual entry. `stop.command` and `resume.command` remain available. See [upgrade/uninstall](docs/INSTALL.md).
 
-The application is ad-hoc signed, not Apple notarized. Verify the release checksum and source before following [Apple's per-app instructions](https://support.apple.com/en-us/102445). Never disable Gatekeeper/SIP; stop if macOS reports malware or a damaged file. Installation uses user-level paths and preserves existing installations.
+The application is ad-hoc signed, not Apple notarized. Verify the release checksum and source before following [Apple's per-app instructions](https://support.apple.com/en-us/102445). Never disable Gatekeeper/SIP; stop if macOS reports malware or a damaged file. Installation uses user-level paths, preserves settings and backs up an existing installation before replacement.
 
 ## Install and use on Windows
 
 1. Extract the entire Windows x64 ZIP to a dedicated directory and launch `GptAssistant.Windows.exe`. The standalone floating pet and tray icon are available by default; no separate .NET installation is needed.
-2. Click the pet or tray icon for the quota card. Right-click to choose the character, light/dark theme and animation. Drag the standalone pet; the card dismisses after about five seconds.
-3. Enable local sessions and online read-only quota only if needed. Run a local Codex task first to create the session directory. The helper can detect and validate the official Microsoft Store Codex CLI. All four optional privacy permissions are off by default.
+2. Click the pet or tray icon for the quota card. Right-click to choose the character and light/dark theme. Task animation runs automatically after session authorization. Drag the standalone pet; the card dismisses after about five seconds.
+3. Enable local sessions and online read-only quota only if needed. Run a local Codex task first to create the session directory. The helper can detect and validate the official Microsoft Store Codex CLI. Personal-data permissions are off by default; native-specific options live in the advanced menu.
 4. Optional native-pet calibration depends on client support; the standalone pet and tray remain available as a fallback.
 
 The Windows application is not Authenticode-signed. Verify release provenance and SHA-256; never disable SmartScreen, UAC or antivirus. See the [Windows guide](Windows/README.md).
@@ -81,7 +75,7 @@ Right-click a quota card (or the Windows tray icon) and open the card display op
 | Trigger | Default | Behavior |
 | --- | --- | --- |
 | Task completion | On | Shows after a local task completes, if local session access is granted |
-| Pet click | On | Shows on a matched pet click; native pets require mouse permission |
+| Pet click | On for standalone pets; native requires consent | Requests native mouse consent at this setting; turning it off stops the listener |
 | Timer | Off | Shows every 5 / 10 / 15 / 30 / 60 minutes or a custom 1–1440 minutes; the default interval is 15 minutes |
 
 All three settings are independent. Completion and timer may both be enabled. Even with all disabled, the explicit Mac `show-card.command` and Windows tray commands still open the card. Automatic bursts are coalesced and missed sleep intervals are not replayed. Completion refreshes authorized quota independently of display settings: online requests are coalesced and throttled to about 60 seconds, with retry backoff; no online request occurs without consent.
@@ -123,4 +117,4 @@ Disable any option at any time. Actual device layout, account refresh, screen pe
 
 **Inspiration and credits:** The idea for the Remielle desktop-pet helper originated from [HanaAyane / remielle-codex-pet](https://github.com/HanaAyane/remielle-codex-pet). Thanks to its creator for the pet concept and resource organization. GPT Assistant is not a code fork: its quota querying, task-state animation, AppKit cards, mouse interaction and privacy controls were independently developed. Both use the standard Codex v2 pet resource format.
 
-Original helper code and independently generated test-fixture code are provided under the [PolyForm Noncommercial License 1.0.0](LICENSE); commercial use requires a separate authorization. Source code and artwork have separate rights. The historical Remielle design references [HanaAyane's pet project](https://github.com/HanaAyane/remielle-codex-pet), whose actions derive from HoYoverse event-page GIFs arranged, edited and AI-redrawn. Those rights remain with their owners; see its [asset terms](https://github.com/HanaAyane/remielle-codex-pet/blob/main/ASSET-USAGE.md) and [notice](https://github.com/HanaAyane/remielle-codex-pet/blob/main/NOTICE.md). See [NOTICE](NOTICE.md). Character artwork and sprites are provided for noncommercial fan learning and display only under applicable rights-holder terms, separate from the source-code license. The original game icon is not bundled. Thanks to their creators and rights holders; this is not affiliated with OpenAI, HoYoverse, or other creators.
+Original helper code and independently generated test-fixture code are provided under the [PolyForm Noncommercial License 1.0.0](LICENSE); commercial use requires a separate authorization. Source code and artwork have separate rights. The historical Remielle design references [HanaAyane's pet project](https://github.com/HanaAyane/remielle-codex-pet), whose actions derive from HoYoverse event-page GIFs arranged, edited and AI-redrawn. Those rights remain with their owners; see its [asset terms](https://github.com/HanaAyane/remielle-codex-pet/blob/main/ASSET-USAGE.md) and [notice](https://github.com/HanaAyane/remielle-codex-pet/blob/main/NOTICE.md). See [NOTICE](NOTICE.md). Character artwork and sprites are provided for noncommercial fan learning and display only under applicable rights-holder terms, separate from the source-code license. The original game icon is not bundled publicly. For a personal build with a locally authorized PNG, explicitly add `--private-lumen LOCAL_PNG` to a `--assets` build; do not distribute the icon without permission. Thanks to their creators and rights holders; this is not affiliated with OpenAI, HoYoverse, or other creators.

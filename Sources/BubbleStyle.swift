@@ -148,7 +148,7 @@ enum BubblePainter {
         text(usageTitle(sample?.quota?.plan_type),32,headerY,right-116,compact ? 12:14,.semibold,style.ink)
         guard let sample=sample else{
             text("暂无用量记录",13,compact ? 34:67,right-13,12.5,.medium,style.ink)
-            text("右键气泡设置隐私与授权",13,compact ? 54:91,right-13,11,.regular,style.sub);return
+            text("右键气泡设置额度来源",13,compact ? 54:91,right-13,11,.regular,style.sub);return
         }
         let date=Date(timeIntervalSince1970:sample.stamp)
         let fmt=DateFormatter();fmt.dateFormat=sample.live ? "'查询' HH:mm":"'本地' HH:mm"

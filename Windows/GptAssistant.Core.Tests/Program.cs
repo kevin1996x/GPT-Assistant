@@ -74,6 +74,17 @@ internal static class Program
         var defaults = new CardTriggerSettings();
         Check(defaults.Completion && defaults.PetClick && !defaults.Timed && defaults.IntervalMinutes == 15, "card trigger defaults");
         Check(JsonSerializer.Deserialize<CardTriggerSettings>("{}") == defaults, "missing settings migrate to defaults");
+        var noConsent = new PrivacyOptions();
+        var mouseConsent = noConsent with { Mouse=true };
+        Check(PetClickAccess.IsEnabled(defaults,noConsent,native:false), "floating click needs no global consent");
+        Check(!PetClickAccess.IsEnabled(defaults,noConsent,native:true), "native click requires explicit consent");
+        Check(!PetClickAccess.MonitorNative(defaults,noConsent,native:true), "unconsented native hook blocked");
+        Check(PetClickAccess.MonitorNative(defaults,mouseConsent,native:true), "explicit native click consent");
+        Check(!PetClickAccess.MonitorNative(defaults,mouseConsent,native:false), "never monitor floating clicks globally");
+        Check(!PetClickAccess.MonitorNative(defaults with { PetClick=false },mouseConsent,native:true), "legacy mouse grant alone cannot start hook");
+        Check(!PetClickAccess.IsEnabled(defaults with { PetClick=false },noConsent,native:false), "disabled floating click respected");
+        Check(PetClickAccess.Revoke(mouseConsent with { Sessions=true, Online=true, Screen=true }) ==
+            new PrivacyOptions(Sessions:true,Online:true,Screen:true), "disable click revokes only mouse consent");
         var disabled = new CardTriggerSettings(false,false,false,15);
         Check(JsonSerializer.Deserialize<CardTriggerSettings>(JsonSerializer.Serialize(disabled)) == disabled, "settings persist independently");
         Check((defaults with { IntervalMinutes = 0 }).Normalize().IntervalMinutes == 15 &&

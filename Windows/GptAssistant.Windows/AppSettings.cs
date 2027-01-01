@@ -11,7 +11,6 @@ internal sealed record AppSettings
     public PrivacyOptions Privacy { get; init; } = new();
     public string Profile { get; init; } = "remielle";
     public string Theme { get; init; } = "system";
-    public bool Motion { get; init; } = true;
     public CardTriggerSettings CardTriggers { get; init; } = new();
     public bool Floating { get; init; } = true;
     public string? CodexCli { get; init; }
@@ -60,7 +59,7 @@ internal static class Profiles
         ("remielle", "小蕾米"), ("a", "小白 A · 轻盈立绘"), ("b2", "小白 B · 浅雾紫站姿"), ("seat", "小白 C · 托腮坐姿")
     };
     public static bool Valid(string id) => Array.Exists(All, p => p.Id == id);
-    public static string Label(string id) => Array.Find(All, p => p.Id == id).Name ?? "小蕾米";
+    public static string CardLabel(string id) => id == "remielle" || !Valid(id) ? "小蕾米" : "小白";
 }
 
 internal static class StartupPreference

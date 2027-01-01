@@ -386,8 +386,8 @@ enum AppearanceMode:String,CaseIterable {
     var label:String {
         switch self {
         case .system:return "跟随系统"
-        case .light:return "A · 樱花白"
-        case .dark:return "B · 月夜蓝"
+        case .light:return "樱花白"
+        case .dark:return "月夜蓝"
         }
     }
     static func read(_ prefs:UserDefaults)->Self {
@@ -406,15 +406,15 @@ enum PrivacyFeature:String,CaseIterable {
     case sessions="privacy.sessions.v1", online="privacy.online.v1", mouse="privacy.mouse.v1", screen="privacy.screen.v1"
     var label:String {
         switch self {
-        case .sessions:return "本地会话状态与历史额度"
+        case .sessions:return "本地任务状态与历史额度"
         case .online:return "联网查询 Codex 额度"
         case .mouse:return "全局鼠标点击联动"
-        case .screen:return "屏幕检测避让"
+        case .screen:return "消息避让（屏幕检测）"
         }
     }
     var explanation:String {
         switch self {
-        case .sessions:return "读取 ~/.codex/sessions 中有限的日志片段，可能包含会话内容；只提取任务状态和额度，不保存或上传会话正文。本地历史额度不确认属于当前账户。"
+        case .sessions:return "读取 ~/.codex/sessions 中有限的日志片段，可能包含会话内容；只提取任务状态和额度，用于自动动作联动；不保存或上传会话正文。本地历史额度不确认属于当前账户。"
         case .online:return "通过经签名验证的已安装 Codex CLI，使用现有登录状态联网查询额度，不读取令牌、不发送会话。可随时停止自动查询。"
         case .mouse:return "被动监听全局鼠标左键按下、拖动和松开，仅检查桌宠窗口命中，不监听键盘、不保存点击记录。"
         case .screen:return "macOS 屏幕录制授权范围较广；本助手仅对已验证桌宠窗口局部进行透明度检测，不保存图像、不采集声音。关闭后立即停止检测。"
@@ -427,9 +427,10 @@ final class Card:NSView {
     var dismiss:(()->Void)?
     var profileChanged:((PetProfile)->Void)?
     var profile:PetProfile {PetProfile.read(preferences)}
-    var motionChanged:(()->Void)?
     var presentationChanged:(()->Void)?
     var privacyChanged:((PrivacyFeature,Bool)->Void)?
+    // Test fixtures supply a simulated consent decision; production always presents the alert.
+    var consentPrompt:((PrivacyFeature)->Bool)?
     var menuTracking:((Bool)->Void)?
     var preferences:UserDefaults = .standard
     private(set) var mode:AppearanceMode = .system
@@ -461,27 +462,43 @@ final class Card:NSView {
         menu.addItem(.separator())
         let profiles=NSMenu(title:"匹配桌宠")
         profiles.autoenablesItems=false
-        for pet in PetProfile.allCases {
-            let item=profiles.addItem(withTitle:pet.label,action:#selector(selectPet(_:)),keyEquivalent:"")
-            item.representedObject=pet.rawValue
-            item.target=self
+        func addProfile(_ pet:PetProfile,to items:NSMenu){
+            let item=items.addItem(withTitle:pet.label,action:#selector(selectPet(_:)),keyEquivalent:"")
+            item.representedObject=pet.rawValue;item.target=self
             item.state=profile==pet ? .on:.off
         }
+        addProfile(.remielle,to:profiles)
+        // Xiaobai A/B/C use one color palette. Their distinct motion atlases and
+        // hit masks still require an exact match, so collapse them into one group.
+        let white=NSMenu(title:"小白")
+        white.autoenablesItems=false
+        for pet in PetProfile.allCases where pet != .remielle {addProfile(pet,to:white)}
+        let family=profiles.addItem(withTitle:white.title,action:nil,keyEquivalent:"")
+        family.submenu=white
+        family.state=(profile != .remielle && profile != .unavailable) ? .on:.off
         menu.addItem(withTitle:profiles.title,action:nil,keyEquivalent:"").submenu=profiles
-        let privacy=NSMenu(title:"隐私与功能授权")
+        let privacy=NSMenu(title:"数据与隐私")
         privacy.autoenablesItems=false
-        for feature in PrivacyFeature.allCases {
-            let item=privacy.addItem(withTitle:feature.label,action:#selector(togglePrivacy(_:)),keyEquivalent:"")
+        func addPrivacy(_ feature:PrivacyFeature,to items:NSMenu){
+            let item=items.addItem(withTitle:feature.label,action:#selector(togglePrivacy(_:)),keyEquivalent:"")
             item.target=self;item.representedObject=feature.rawValue
             item.state=feature.allowed(preferences) ? .on:.off
         }
+        // Separate scopes still require their own consent. Mouse consent is now
+        // integrated with the click trigger and screen detection is advanced.
+        addPrivacy(.online,to:privacy)
+        addPrivacy(.sessions,to:privacy)
+        let advanced=NSMenu(title:"高级");advanced.autoenablesItems=false
+        addPrivacy(.screen,to:advanced)
+        privacy.addItem(withTitle:advanced.title,action:nil,keyEquivalent:"").submenu=advanced
         menu.addItem(withTitle:privacy.title,action:nil,keyEquivalent:"").submenu=privacy
         let display=NSMenu(title:"用量卡弹出方式")
         display.autoenablesItems=false
         let settings=CardPresentationSettings.read(preferences)
+        let mouseGranted=PrivacyFeature.mouse.allowed(preferences)
         for (key,label,enabled) in [
             ("completion","任务完成时",settings.completion),
-            ("click","点击桌宠时",settings.click),
+            ("click",mouseGranted ? "点击桌宠时":"点击桌宠时（需授权）",settings.click && mouseGranted),
             ("periodic","按时间间隔",settings.periodic)] {
             let item=display.addItem(withTitle:label,action:#selector(togglePresentation(_:)),keyEquivalent:"")
             item.target=self;item.representedObject=key;item.state=enabled ? .on:.off
@@ -496,9 +513,6 @@ final class Card:NSView {
         custom.target=self;custom.state=CardPresentationSettings.presets.contains(settings.intervalMinutes) ? .off:.on
         display.addItem(withTitle:intervals.title,action:nil,keyEquivalent:"").submenu=intervals
         menu.addItem(withTitle:display.title,action:nil,keyEquivalent:"").submenu=display
-        let toggle=menu.addItem(withTitle:"任务动作联动",action:#selector(toggleMotion(_:)),keyEquivalent:"")
-        toggle.target=self
-        toggle.state=preferences.bool(forKey:MotionPanel.disabledKey) ? .off:.on
         return menu
     }
     @objc private func selectPet(_ sender:NSMenuItem){
@@ -507,15 +521,17 @@ final class Card:NSView {
         profileChanged?(pet)
         needsDisplay=true
     }
+    private func requestConsent(_ feature:PrivacyFeature)->Bool {
+        if let decision=consentPrompt {return decision(feature)}
+        let alert=NSAlert();alert.messageText="启用"+feature.label+"？"
+        alert.informativeText=feature.explanation
+        alert.addButton(withTitle:"同意并启用");alert.addButton(withTitle:"取消")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
     @objc private func togglePrivacy(_ sender:NSMenuItem){
-        guard let raw=sender.representedObject as? String,let feature=PrivacyFeature(rawValue:raw) else{return}
+        guard let raw=sender.representedObject as? String,let feature=PrivacyFeature(rawValue:raw),feature != .mouse else{return}
         let enabling = !feature.allowed(preferences)
-        if enabling {
-            let alert=NSAlert();alert.messageText="启用"+feature.label+"？"
-            alert.informativeText=feature.explanation
-            alert.addButton(withTitle:"同意并启用");alert.addButton(withTitle:"取消")
-            guard alert.runModal() == .alertFirstButtonReturn else{return}
-        }
+        if enabling && !requestConsent(feature) {return}
         preferences.set(enabling,forKey:feature.rawValue)
         privacyChanged?(feature,enabling)
     }
@@ -524,7 +540,18 @@ final class Card:NSView {
         var settings=CardPresentationSettings.read(preferences)
         switch key {
         case "completion":settings.completion.toggle()
-        case "click":settings.click.toggle()
+        case "click":
+            let granted=PrivacyFeature.mouse.allowed(preferences)
+            let enabled = !(settings.click && granted)
+            // Click setting owns its permission, so a user never sees a checked
+            // but nonfunctional click trigger and disabling stops mouse monitoring.
+            if enabled && !granted && !requestConsent(.mouse) {return}
+            settings.click=enabled
+            settings.save(preferences)
+            preferences.set(enabled,forKey:PrivacyFeature.mouse.rawValue)
+            privacyChanged?(.mouse,enabled)
+            presentationChanged?()
+            return
         case "periodic":settings.periodic.toggle()
         default:return
         }
@@ -553,10 +580,6 @@ final class Card:NSView {
         }
         setInterval(minutes)
     }
-    @objc private func toggleMotion(_ sender:NSMenuItem){
-        preferences.set(sender.state == .on,forKey:MotionPanel.disabledKey)
-        motionChanged?()
-    }
     private func openMenu(_ event:NSEvent){
         menuTracking?(true)
         defer {menuTracking?(false)}
@@ -577,7 +600,7 @@ final class Card:NSView {
         mode=AppearanceMode.read(preferences)
         sample=snapshot
         place(placement)
-        toolTip="本地历史记录不确认当前账号；联网额度显示最近一次成功查询结果。右键设置隐私与功能授权。"
+        toolTip="本地历史记录不确认当前账号；联网额度显示最近一次成功查询结果。右键选择额度来源、点击卡片触发方式与隐私权限。"
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityHelp("右键单击匹配桌宠或切换气泡外观，左键单击关闭")
@@ -904,7 +927,7 @@ final class Agent:NSObject,NSApplicationDelegate {
         Timer.scheduledTimer(withTimeInterval:20,repeats:true){_ in if !codexIsRunning(){app.terminate(nil)} else {self.motion?.restartIfNeeded()}}
         if arguments.contains("--check-host"){
             let mode=AppearanceMode.read(.standard)
-            print("Motion assets",Atlas() != nil,"enabled",!UserDefaults.standard.bool(forKey:MotionPanel.disabledKey),"launch",MotionPanel.hostKey() != nil)
+            print("Motion assets",Atlas() != nil,"enabled by session authorization",PrivacyFeature.sessions.allowed(.standard),"launch",MotionPanel.hostKey() != nil)
             print("Appearance",mode.label,mode.style(for:app.effectiveAppearance).name,"icon loaded",BubblePainter.lumen != nil)
             if let s=snapshot,let q=s.quota {
                 let now=Date().timeIntervalSince1970
@@ -939,9 +962,9 @@ final class Agent:NSObject,NSApplicationDelegate {
         }
     }
     func monitorClicks(){
-        guard mouseMonitor==nil,PrivacyFeature.mouse.allowed(.standard),!previewTest else{return}
+        guard mouseMonitor==nil,PrivacyFeature.mouse.allowed(.standard),CardPresentationSettings.read(.standard).click,!previewTest else{return}
         mouseMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp]){[weak self] e in
-            guard let self=self else{return}
+            guard let self=self,PrivacyFeature.mouse.allowed(.standard),CardPresentationSettings.read(.standard).click else{return}
             let cg=e.cgEvent
             let point:NSPoint
             if let pos=cg?.location,let main=NSScreen.screens.first {
@@ -1003,7 +1026,6 @@ final class Agent:NSObject,NSApplicationDelegate {
             }
         }
         card.privacyChanged={ [weak self] feature,enabled in self?.applyPrivacy(feature,enabled:enabled) }
-        card.motionChanged={ [weak self] in self?.motion?.refresh() }
         card.presentationChanged={ [weak self] in self?.configurePresentation() }
         card.dismiss={ [weak self] in self?.hide() }
         card.menuTracking={ [weak self,weak window] open in
@@ -1242,18 +1264,34 @@ final class Agent:NSObject,NSApplicationDelegate {
         renderer.check(dir)
         checkProfiles(dir,test,renderer,r)
         guard MotionPanel.checkContinuity(prefs) else {print("FAIL switching with hidden or unavailable artwork");exit(4)}
-        for expected in [true,false] {
-            let menu=test.appearanceMenu()
-            menu.performActionForItem(at:menu.items.count-1)
-            precondition(prefs.bool(forKey:MotionPanel.disabledKey)==expected)
-        }
-        print("PASS motion toggle")
+        let simplified=test.appearanceMenu()
+        precondition(simplified.items[1].title=="樱花白" && simplified.items[2].title=="月夜蓝")
+        precondition(!simplified.items.contains{$0.title=="任务动作联动"})
+        let privacy=simplified.items.first{$0.title=="数据与隐私"}!.submenu!
+        precondition(privacy.items.count==3 && privacy.items[2].title=="高级")
+        precondition(privacy.items[2].submenu!.items.count==1)
+        precondition(!PrivacyFeature.mouse.allowed(prefs))
+        print("PASS simplified permissions, no separate motion switch, appearance labels")
         // Use the isolated preferences from this fixture, never the real
         // installed helper settings or a real account.
         func displayMenu()->NSMenu {
             test.appearanceMenu().items.first{$0.title=="用量卡弹出方式"}!.submenu!
         }
-        precondition(displayMenu().items[0].state == .on && displayMenu().items[1].state == .on && displayMenu().items[2].state == .off)
+        precondition(displayMenu().items[0].state == .on && displayMenu().items[1].state == .off && displayMenu().items[2].state == .off)
+        precondition(displayMenu().items[1].title.contains("需授权"))
+        var mouseCallbacks=[Bool]()
+        test.privacyChanged={ feature,enabled in if feature == .mouse {mouseCallbacks.append(enabled)} }
+        test.consentPrompt={ feature in precondition(feature == .mouse);return false }
+        displayMenu().performActionForItem(at:1)
+        precondition(!PrivacyFeature.mouse.allowed(prefs) && !mouseCallbacks.contains(true))
+        test.consentPrompt={ feature in precondition(feature == .mouse);return true }
+        displayMenu().performActionForItem(at:1)
+        precondition(PrivacyFeature.mouse.allowed(prefs) && displayMenu().items[1].state == .on && mouseCallbacks==[true])
+        displayMenu().performActionForItem(at:1)
+        precondition(!PrivacyFeature.mouse.allowed(prefs) && displayMenu().items[1].state == .off && mouseCallbacks==[true,false])
+        precondition(!PrivacyFeature.sessions.allowed(prefs) && !PrivacyFeature.online.allowed(prefs) && !PrivacyFeature.screen.allowed(prefs))
+        test.consentPrompt=nil;test.privacyChanged=nil
+        print("PASS click consent denied, granted, revoked; other permissions unchanged")
         displayMenu().performActionForItem(at:0)
         displayMenu().performActionForItem(at:2)
         precondition(!CardPresentationSettings.read(prefs).completion && CardPresentationSettings.read(prefs).periodic)
@@ -1402,7 +1440,7 @@ final class Agent:NSObject,NSApplicationDelegate {
                     precondition(turn<=2 && self.expiry===deadline)
                     // A selection during a read must keep both the deadline and the in-flight request.
                     let items=live.appearanceMenu().items.first{$0.title=="匹配桌宠"}!.submenu!
-                    items.performActionForItem(at:turn)
+                    items.items[1].submenu!.performActionForItem(at:turn-1)
                     precondition(live.profile == (turn==1 ? .a:.b2))
                     precondition(self.schedule.busy && self.expiry===deadline && requests==turn)
                     let reading=live.accessibilityLabel() ?? ""

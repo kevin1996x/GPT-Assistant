@@ -9,9 +9,14 @@ func checkProfiles(_ dir:URL, _ card:Card, _ renderer:MotionPanel, _ canvas:NSRe
     for (index,pet) in PetProfile.allCases.enumerated(){
         let menu=card.appearanceMenu()
         let sub=menu.items.first{$0.title=="匹配桌宠"}!.submenu!
-        sub.performActionForItem(at:index)
+        precondition(sub.items.count==2 && sub.items[1].title=="小白")
+        let variants=sub.items[1].submenu!
+        precondition(variants.items.count==3)
+        (index==0 ? sub:variants).performActionForItem(at:index==0 ? 0:index-1)
         precondition(PetProfile.read(prefs)==pet && renderer.profile==pet)
-        precondition(card.appearanceMenu().items.first{$0.title=="匹配桌宠"}!.submenu!.items[index].state == .on)
+        let selection=card.appearanceMenu().items.first{$0.title=="匹配桌宠"}!.submenu!
+        precondition(selection.items[index==0 ? 0:1].state == .on)
+        if index>0 {precondition(selection.items[1].submenu!.items[index-1].state == .on)}
         precondition(PetSilhouette.contains(center,in:canvas,profile:pet))
         for dy:CGFloat in [-84,82] {
             precondition(!PetSilhouette.contains(NSPoint(x:center.x,y:center.y+dy),in:canvas,profile:pet))

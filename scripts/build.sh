@@ -5,8 +5,14 @@ cd "$(dirname "$0")/.."
 root="$PWD"
 mode=demo
 input=""
-if [[ $# -eq 2 && "$1" == "--assets" ]]; then mode=private; input="$2"
-elif [[ $# -ne 0 ]]; then echo "Usage: bash scripts/build.sh [--assets PATH]" >&2; exit 2; fi
+private_lumen=""
+if [[ $# -ge 2 && "$1" == "--assets" ]]; then
+    mode=private; input="$2"; shift 2
+    if [[ $# -eq 2 && "$1" == "--private-lumen" ]]; then
+        private_lumen="$2"; shift 2
+    fi
+fi
+if [[ $# -ne 0 ]]; then echo "Usage: bash scripts/build.sh [--assets PATH [--private-lumen LOCAL_PNG]]" >&2; exit 2; fi
 parent="$root/build/$mode"
 mkdir -p "$parent"
 app="$parent/RemielleUsage.app"
@@ -17,7 +23,15 @@ stage="$work/RemielleUsage.app/Contents"
 mkdir -p "$stage/MacOS" "$stage/Resources"
 resources="$stage/Resources"
 python3 scripts/make-demo-assets.py "$work/demo-assets"
-cp "$work/demo-assets/lumen.png" "$resources/lumen.png"
+# Public/default builds always use independently generated fixture art.
+# A personal, locally supplied icon is an explicit opt-in and must not be distributed.
+if [[ -n "$private_lumen" ]]; then
+    [[ -f "$private_lumen" && ! -L "$private_lumen" ]] || { echo "Missing safe local icon" >&2; exit 1; }
+    /usr/bin/python3 -c 'import sys,struct; f=open(sys.argv[1],"rb"); h=f.read(24); assert len(h)==24 and h[:8]==b"\x89PNG\r\n\x1a\n" and h[12:16]==b"IHDR"; w,h=struct.unpack(">II",h[16:24]); assert 1<=w<=512 and 1<=h<=512' "$private_lumen"
+    cp "$private_lumen" "$resources/lumen.png"
+else
+    cp "$work/demo-assets/lumen.png" "$resources/lumen.png"
+fi
 if [[ "$mode" == demo ]]; then
   for id in remielle a b2 seat; do cp -R "$work/demo-assets/$id" "$resources/"; done
   bundleid=local.gptassistant.demo
@@ -47,8 +61,8 @@ cat > "$stage/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>$bundleid</string>
 <key>CFBundleExecutable</key><string>RemielleUsage</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.1.0</string>
-<key>CFBundleVersion</key><string>25</string>
+<key>CFBundleShortVersionString</key><string>1.2.0</string>
+<key>CFBundleVersion</key><string>26</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>GPTAssistantDemo</key>$(if [[ "$mode" == demo ]]; then echo '<true/>'; else echo '<false/>'; fi)
