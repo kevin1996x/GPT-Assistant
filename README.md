@@ -34,9 +34,9 @@
 
 ## 系统兼容性
 
-- **macOS 15+（Apple silicon）**：原生 Codex v2 桌宠与 AppKit 辅助程序，已在 macOS 27.3.1 执行离线回归。
+- **macOS 15+（Apple silicon）**：原生 Codex v2 桌宠与 AppKit 辅助程序，已在 Apple 芯片的 macOS 27.3.1 执行离线回归；Intel 芯片的 Mac 尚未验证，也不提供 Intel 安装包。
 - **Windows 10/11 x64**：原生 WPF 独立浮动助手，已在实际 Windows x64、Microsoft Store Codex 验证启动、额度查询、任务事件及卡片显示。
-- **Windows 10/11 ARM64**：Windows ARM64 CI 编译、核心测试、离线界面和打包通过，尚未进行实体设备使用测试。
+- **Windows 10/11 ARM64**：Windows ARM64 CI 编译、核心测试、离线界面和打包通过，尚未进行实体设备使用测试，保留源码与 CI，本版暂不提供 ARM64 预编译包。
 
 Windows 可独立显示助手，不依赖 Codex 原生宠物加载。可选的原生宠物校准受宿主版本、DPI 和权限影响，不承诺所有客户端版本均可用。本项目非 OpenAI 官方项目。
 
@@ -45,7 +45,7 @@ Windows 可独立显示助手，不依赖 Codex 原生宠物加载。可选的�
 前往 [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest)：
 
 - `GPT-Assistant-1.0.0-macOS-arm64.zip`：Mac 辅助程序及四角色图集。
-- `GPT-Assistant-1.0.0-win-x64.zip` / `GPT-Assistant-1.0.0-win-arm64.zip`：Windows 独立程序，按系统架构选择。
+- `GPT-Assistant-1.0.0-win-x64.zip`：Windows x64 独立程序（Intel / AMD）。
 - `remielle-codex-v2.zip`、`xiaobai-a.zip`、`xiaobai-b.zip`、`xiaobai-c.zip`：四款 Codex v2 原生桌宠资源。
 - `SHA256SUMS.txt`：下载完整性校验。
 
@@ -92,7 +92,7 @@ bash scripts/install.sh
 
 ## Windows 安装与使用
 
-1. 按系统架构下载 ZIP，完整解压至独立目录，双击 `GptAssistant.Windows.exe`。独立桌宠默认显示，也可从系统托盘操作；无需另装 .NET。
+1. 下载 Windows x64 ZIP，完整解压至独立目录，双击 `GptAssistant.Windows.exe`。独立桌宠默认显示，也可从系统托盘操作；无需另装 .NET。
 2. 点击角色或托盘图标显示用量卡。右键选择角色、明暗主题、任务动画；可拖动独立桌宠，卡片约 5 秒收起。
 3. 在右键菜单中按需开启「本地会话日志」和「在线只读额度」。先执行一次本地 Codex 任务以生成会话目录；在线额度可自动识别并核验微软商店版官方 Codex CLI。四项隐私权限均默认关闭。
 4. 如需与原生桌宠联动，可选用窗口校准；若宿主不支持或未授权，仍可使用独立浮动助手和手动卡片。

@@ -1,10 +1,10 @@
 # GPT Assistant for Windows 1.0.0
 
-这是 GPT Assistant 的独立 Windows 1.0.0 版。核心功能已在 Windows x64 和 Microsoft Store Codex 实机验收；ARM64 已通过 Windows CI，实体设备尚未实测。Windows 10/11 为构建目标，不作所有设备的兼容保证。Windows 原生客户端可能存在自定义宠物加载问题（见 Codex 上游 [#20730](https://github.com/openai/codex/issues/20730) 与 [#33220](https://github.com/openai/codex/issues/33220)）；本项目不修改宿主，也不声称修复上游问题。
+这是 GPT Assistant 的独立 Windows 1.0.0 版。核心功能已在 Windows x64 和 Microsoft Store Codex 实机验收；ARM64 已通过 Windows CI，实体设备尚未实测；保留源码与 CI，本版只提供 Windows x64 预编译包。Windows 10/11 为构建目标，不作所有设备的兼容保证。Windows 原生客户端可能存在自定义宠物加载问题（见 Codex 上游 [#20730](https://github.com/openai/codex/issues/20730) 与 [#33220](https://github.com/openai/codex/issues/33220)）；本项目不修改宿主，也不声称修复上游问题。
 
 ## 使用
 
-1. 下载对应 Windows 架构的ZIP，完整解压至自己选定的目录。不要只移动 EXE（它依赖同目录运行库和资产）。在 Task Manager / 系统信息确认 Windows x64 或 ARM64。
+1. 下载 Windows x64 ZIP，完整解压至自己选定的目录。不要只移动 EXE（它依赖同目录运行库和资产）。在任务管理器 / 系统信息确认 Windows x64。
 2. 启动 `GptAssistant.Windows.exe`，默认显示独立浮动桌宠。轻点角色或托盘图标 →「显示用量卡」弹出卡片；拖动独立桌宠可移动位置，卡片约 5 秒自动关闭。右键卡片、角色或托盘打开菜单。
 3. 右键 →「匹配角色」选择小蕾米或小白 A/B/C；「外观主题」可跟随系统或选浅色、深色，「任务动画」可开关。独立桌宠不依赖 Codex 原生宠物加载；原生匹配是可选功能。在托盘选择「校准已验证 Codex 桌宠」后 4 秒内将指针置于原生桌宠中心。签名或定位不能核验时保留独立浮动桌宠/手动卡片；必要时清除校准或重新选择大小。
 4. 隐私选项均默认关闭，右键菜单逐项审阅后开启所需功能：先运行一次本地 Codex 任务，启用「本地会话日志」才读取有界本机记录，启用「在线只读额度」后可确认使用自动识别的 Microsoft Store 官方 Codex，或手动选择可核验官方签名的 `codex.exe`，才尝试联网。无法核验签名则不会执行该文件。额度显示区分本地历史记录（账户未确认）与成功联网查询；过期额度显示待确认，不能把预估 100% 当成已到账。

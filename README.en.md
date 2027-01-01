@@ -34,9 +34,9 @@ English · [简体中文](README.md)
 
 ## Platform support
 
-- **macOS 15+ (Apple silicon):** native Codex v2 pets and an AppKit companion; offline regressions on macOS 27.3.1.
+- **macOS 15+ (Apple silicon):** native Codex v2 pets and an AppKit companion; offline regressions on Apple silicon macOS 27.3.1. Intel Macs have not been verified; no Intel Mac installer is provided.
 - **Windows 10/11 x64:** native WPF floating companion; launch, quota, task events and card display verified on a real x64 device with Microsoft Store Codex.
-- **Windows 10/11 ARM64:** Windows ARM64 CI build, core tests, offline UI and packaging passed; a physical device has not been tested.
+- **Windows 10/11 ARM64:** Windows ARM64 CI build, core tests, offline UI and packaging passed; a physical device has not been tested. The source and CI are retained, but no prebuilt ARM64 package is included in this release.
 
 The independent Windows pet does not require native pet loading. Optional native-pet calibration depends on the host version, DPI and permissions. Not an official OpenAI product.
 
@@ -45,7 +45,7 @@ The independent Windows pet does not require native pet loading. Optional native
 From [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest):
 
 - `GPT-Assistant-1.0.0-macOS-arm64.zip`: Mac companion and four matching atlases.
-- `GPT-Assistant-1.0.0-win-x64.zip` / `GPT-Assistant-1.0.0-win-arm64.zip`: Windows companion; download your architecture.
+- `GPT-Assistant-1.0.0-win-x64.zip`: Windows x64 companion (Intel / AMD).
 - `remielle-codex-v2.zip`, `xiaobai-a.zip`, `xiaobai-b.zip`, `xiaobai-c.zip`: native Codex v2 pet resources. See [pets](pets/).
 - `SHA256SUMS.txt`: verify each archive.
 
@@ -67,7 +67,7 @@ The application is ad-hoc signed, not Apple notarized. Verify the release checks
 
 ## Install and use on Windows
 
-1. Extract the entire matching ZIP to a dedicated directory and launch `GptAssistant.Windows.exe`. The standalone floating pet and tray icon are available by default; no separate .NET installation is needed.
+1. Extract the entire Windows x64 ZIP to a dedicated directory and launch `GptAssistant.Windows.exe`. The standalone floating pet and tray icon are available by default; no separate .NET installation is needed.
 2. Click the pet or tray icon for the quota card. Right-click to choose the character, light/dark theme and animation. Drag the standalone pet; the card dismisses after about five seconds.
 3. Enable local sessions and online read-only quota only if needed. Run a local Codex task first to create the session directory. The helper can detect and validate the official Microsoft Store Codex CLI. All four optional privacy permissions are off by default.
 4. Optional native-pet calibration depends on client support; the standalone pet and tray remain available as a fallback.
