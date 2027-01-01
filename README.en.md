@@ -4,20 +4,25 @@ An independent macOS companion for Codex desktop pets: quota cards, task-state a
 
 English · [简体中文](README.md)
 
-## Pet and quota card previews
+## Animated pet and quota card previews
 
-<table>
-  <tr>
-    <td align="center"><strong>Remielle</strong><br><img src="docs/preview.png" width="420" alt="Remielle quota card preview"></td>
-    <td align="center"><strong>Xiaobai A · Standing</strong><br><img src="docs/preview-xiaobai-a.png" width="420" alt="Xiaobai A · Standing quota card preview"></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Xiaobai B · Mist violet</strong><br><img src="docs/preview-xiaobai-b.png" width="420" alt="Xiaobai B · Mist violet quota card preview"></td>
-    <td align="center"><strong>Xiaobai C · Seated</strong><br><img src="docs/preview-xiaobai-c.png" width="420" alt="Xiaobai C · Seated quota card preview"></td>
-  </tr>
-</table>
+**Remielle · Working**
 
-<sub>AppKit previews of four pets with light/dark quota cards. Values are synthetic examples, not real account data.</sub>
+![Remielle · Working · animated quota card preview](docs/preview-remielle.gif)
+
+**Xiaobai A · Wave**
+
+![Xiaobai A · Wave · animated quota card preview](docs/preview-xiaobai-a.gif)
+
+**Xiaobai B · Completed**
+
+![Xiaobai B · Completed · animated quota card preview](docs/preview-xiaobai-b.gif)
+
+**Xiaobai C · Waiting**
+
+![Xiaobai C · Waiting · animated quota card preview](docs/preview-xiaobai-c.gif)
+
+<sub>One short loop per character, with light and dark quota cards. Quotas and times are synthetic examples, not live account recordings. See <a href="NOTICE.md">attribution and asset-use restrictions</a>.</sub>
 
 ## Features
 
