@@ -31,3 +31,14 @@ node_modules/
 !/assets/assistant/*/atlas.webp
 !/assets/assistant/*/wave.webp
 !/pets/*/spritesheet.webp
+
+# Current Windows-compatible atlas conversions (licensed separately in NOTICE).
+!/Windows/Assets/assistant/*/*.png
+
+# .NET build and test outputs
+**/bin/
+**/obj/
+**/TestResults/
+/Windows/artifacts/
+/Windows/.vs/
+*.user

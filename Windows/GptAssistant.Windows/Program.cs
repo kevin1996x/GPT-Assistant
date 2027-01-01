@@ -1,0 +1,611 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using GptAssistant.Core;
+using Forms = System.Windows.Forms;
+
+namespace GptAssistant.Windows;
+
+internal static class Program
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (args.Length == 1 && args[0] == "--self-test") return SelfTest.Run();
+        if (args.Length != 0) return 2; // no hidden host/account modes
+        using var singleton = new Mutex(true, @"Local\GPTAssistantWindows-0.9", out bool acquired);
+        if (!acquired) return 0;
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        using var controller = new AppController(app);
+        app.Run();
+        return 0;
+    }
+}
+
+internal sealed class AppController : IDisposable
+{
+    private readonly Application _app;
+    private readonly Forms.NotifyIcon _tray;
+    private readonly QuotaCard _card = new();
+    private readonly PetOverlay _overlay = new();
+    private readonly FloatingPet _floating;
+    private readonly DispatcherTimer _pulse;
+    private readonly DispatcherTimer _calibrationTimer;
+    private AppSettings _settings;
+    private PetArtwork? _art;
+    private MotionStateMachine? _motion;
+    private CalibratedTarget? _target;
+    private PixelRect? _pet;
+    private MouseMonitor? _mouse;
+    private SessionPump? _sessions;
+    private QuotaScheduler _quota = new();
+    private QuotaSnapshot? _snapshot;
+    private CancellationTokenSource _online = new();
+    private int _sessionGeneration, _onlineGeneration, _calibrationGeneration;
+    private DateTimeOffset _hideAt;
+    private DateTimeOffset _lastDisplay = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastPosition = DateTimeOffset.MinValue;
+    private DateTimeOffset _poseStarted = DateTimeOffset.MinValue;
+    private int _lastPoseRow = -1;
+    private bool _menuOpen, _disposed, _calibrating, _useNative;
+    private bool FloatingVisible => !_useNative && _settings.Floating;
+    private int _petSize = 112;
+    private string _status = "右键设置 · 托盘手动显示";
+    private readonly string _root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex", "sessions");
+
+    public AppController(Application app)
+    {
+        _app = app;
+        _settings = AppSettings.Load();
+        _floating = new FloatingPet(() => ShowCard(true));
+        _tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "GPT Assistant", Visible = true };
+        _tray.MouseClick += (_, e) =>
+        {
+            if (e.Button == Forms.MouseButtons.Left)
+                _app.Dispatcher.BeginInvoke(new Action(() => ShowCard(true)));
+        };
+        _card.ContextMenuOpening += (_, _) => { _menuOpen = true; };
+        _card.ContextMenuClosing += (_, _) => { _menuOpen = false; _hideAt = DateTimeOffset.Now.AddSeconds(5); };
+        LoadArt();
+        BuildMenus();
+        _calibrationTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        _calibrationTimer.Tick += (_, _) => { _calibrationTimer.Stop(); CaptureCalibration(); };
+        _pulse = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
+        _pulse.Tick += (_, _) => Tick();
+        ConfigureSessions();
+        _motion?.Reset(greet: _settings.Motion && _settings.Floating);
+        ConfigureMouse();
+        _pulse.Start();
+    }
+
+    private void Persist()
+    {
+        if (!_settings.Save()) _status = "设置无法保存，本次运行仍可使用";
+        BuildMenus();
+    }
+
+    private static bool Confirm(string message) =>
+        MessageBox.Show(message, "GPT Assistant · 隐私与功能授权", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) == MessageBoxResult.Yes;
+
+    private void Notify(string text)
+    {
+        _status = text;
+        _tray.ShowBalloonTip(3000, "GPT Assistant", text, Forms.ToolTipIcon.Info);
+        if (_card.IsVisible) RefreshCard();
+    }
+
+    private void BuildMenus()
+    {
+        var old = _tray.ContextMenuStrip;
+        var menu = new Forms.ContextMenuStrip();
+        void Add(string title, Action action, bool check = false, bool checkedValue = false, bool enabled = true)
+        {
+            var item = new Forms.ToolStripMenuItem(title) { Checked = check && checkedValue, Enabled = enabled };
+            item.Click += (_, _) => _app.Dispatcher.BeginInvoke(action);
+            menu.Items.Add(item);
+        }
+        Add("显示用量卡", () => ShowCard(true));
+        Add("显示独立浮动桌宠", ToggleFloating, true, FloatingVisible);
+        Add("任务动画", () => { _settings = _settings with { Motion = !_settings.Motion }; Persist(); }, true, _settings.Motion);
+        var match = new Forms.ToolStripMenuItem("匹配角色");
+        foreach (var character in Profiles.All)
+        {
+            var item = new Forms.ToolStripMenuItem(character.Name) { Checked = _settings.Profile == character.Id };
+            var id = character.Id;
+            item.Click += (_, _) => _app.Dispatcher.BeginInvoke(new Action(() => SelectProfile(id)));
+            match.DropDownItems.Add(item);
+        }
+        menu.Items.Add(match);
+        var theme = new Forms.ToolStripMenuItem("外观主题");
+        foreach (var option in new[] { ("system","跟随系统"), ("light","浅色"), ("dark","深色") })
+        {
+            var id = option.Item1;
+            var item = new Forms.ToolStripMenuItem(option.Item2) { Checked = _settings.Theme == id };
+            item.Click += (_, _) => _app.Dispatcher.BeginInvoke(new Action(() => SelectTheme(id)));
+            theme.DropDownItems.Add(item);
+        }
+        menu.Items.Add(theme);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        Add("校准已验证 Codex 桌宠（4 秒后取鼠标位置）", BeginCalibration, enabled: !_calibrating);
+        Add("清除原生桌宠校准", ClearTarget, enabled: _target is not null);
+        var sizing = new Forms.ToolStripMenuItem("原生校准大小");
+        foreach (int size in new[] { 72, 96, 112, 144, 180, 224 })
+        {
+            var item = new Forms.ToolStripMenuItem(size + " DIP") { Checked = _petSize == size };
+            item.Click += (_, _) => _app.Dispatcher.BeginInvoke(new Action(() => { _petSize = size; ClearTarget(); BeginCalibration(); }));
+            sizing.DropDownItems.Add(item);
+        }
+        menu.Items.Add(sizing);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        Add("本地会话日志（默认关闭）", ToggleSessions, true, _settings.Privacy.Sessions);
+        Add("在线只读额度（默认关闭）", ToggleOnline, true, _settings.Privacy.Online);
+        Add("选择签名 Codex CLI", SelectCli);
+        Add("鼠标桌宠联动（默认关闭）", ToggleMouse, true, _settings.Privacy.Mouse);
+        Add("窗口局部屏幕采样（默认关闭）", ToggleScreen, true, _settings.Privacy.Screen);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        Add("登录时启动（仅当前用户）", ToggleStartup, true, StartupPreference.Enabled());
+        Add("退出 GPT Assistant", () => _app.Shutdown());
+        _tray.ContextMenuStrip = menu;
+        old?.Dispose();
+        BuildCardMenu(_card);
+        BuildCardMenu(_floating);
+    }
+
+    private void BuildCardMenu(FrameworkElement element)
+    {
+        var menu = new ContextMenu();
+        void Add(string label, Action action, bool check = false, bool checkValue = false)
+        {
+            var item = new MenuItem { Header = label, IsCheckable = check, IsChecked = checkValue };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+        Add("显示/刷新额度卡", () => ShowCard(true));
+        Add("独立浮动桌宠", ToggleFloating, true, FloatingVisible);
+        var profiles = new MenuItem { Header = "匹配角色" };
+        foreach (var character in Profiles.All)
+        {
+            var id = character.Id;
+            var item = new MenuItem { Header = character.Name, IsCheckable = true, IsChecked = _settings.Profile == id };
+            item.Click += (_, _) => SelectProfile(id); profiles.Items.Add(item);
+        }
+        menu.Items.Add(profiles);
+        var themes = new MenuItem { Header = "外观" };
+        foreach (var option in new[] { ("system","跟随系统"), ("light","浅色"), ("dark","深色") })
+        {
+            var id = option.Item1;
+            var item = new MenuItem { Header = option.Item2, IsCheckable = true, IsChecked = _settings.Theme == id };
+            item.Click += (_, _) => SelectTheme(id); themes.Items.Add(item);
+        }
+        menu.Items.Add(themes);
+        Add("任务动画", () => { _settings = _settings with { Motion = !_settings.Motion }; Persist(); }, true, _settings.Motion);
+        menu.Items.Add(new Separator());
+        Add("隐私：本地会话", ToggleSessions, true, _settings.Privacy.Sessions);
+        Add("隐私：在线额度", ToggleOnline, true, _settings.Privacy.Online);
+        Add("隐私：鼠标联动", ToggleMouse, true, _settings.Privacy.Mouse);
+        Add("隐私：局部屏幕", ToggleScreen, true, _settings.Privacy.Screen);
+        Add("关闭用量卡", () => _card.Hide());
+        Add("退出", () => _app.Shutdown());
+        element.ContextMenu = menu;
+    }
+
+    private void SelectProfile(string profile)
+    {
+        _settings = _settings with { Profile = profile };
+        LoadArt(); Persist(); RefreshCard();
+    }
+
+    private void SelectTheme(string theme)
+    { _settings = _settings with { Theme = theme }; Persist(); RefreshCard(); }
+
+    private void LoadArt()
+    {
+        var ready = PetArtwork.Load(_settings.Profile);
+        if (ready is null)
+        {
+            _art = null; _overlay.Hide(); _floating.Hide(); _motion = null;
+            _status = "角色素材不可用 · 手动卡仍可使用"; return;
+        }
+        MotionStateMachine? old = _motion;
+        _art = ready;
+        // Keep the current task state across matching-role changes.
+        _motion = old is null ? new MotionStateMachine(ready.Timing, greet: false) : old;
+        _motion.SetTiming(ready.Timing); _lastPoseRow = -1;
+        ready.SetHitFrame(null);
+    }
+
+    private void ToggleFloating()
+    {
+        if (_useNative)
+        {
+            _useNative = false;
+            _settings = _settings with { Floating = true };
+            _overlay.Hide();
+        }
+        else _settings = _settings with { Floating = !_settings.Floating };
+        if (!FloatingVisible) _floating.Hide();
+        ConfigureMouse(); Persist();
+    }
+
+    private void BeginCalibration()
+    {
+        if (_calibrating) return;
+        if (!Confirm("在接下来的 4 秒内将鼠标停在原生 Codex 桌宠中心。仅检查该窗口的真实进程与 Windows 签名；不读取其内容、不修改客户端。若不能核验签名，将保留独立浮动桌宠。是否开始？")) return;
+        _calibrating = true; _calibrationGeneration++;
+        _status = "请将鼠标停在原生桌宠中心（4 秒）";
+        _overlay.Hide(); _calibrationTimer.Start(); BuildMenus();
+    }
+
+    private async void CaptureCalibration()
+    {
+        if (_disposed) return;
+        int generation = _calibrationGeneration;
+        if (!Native.GetCursorPos(out var point)) { _calibrating = false; BuildMenus(); return; }
+        var result = await Task.Run(() => CalibratedTarget.Capture(point.Pixel, _petSize));
+        if (_disposed || generation != _calibrationGeneration) { result?.Dispose(); return; }
+        _calibrating = false;
+        if (result is null) { Notify("无法核验目标窗口签名或定位；请使用独立浮动桌宠"); BuildMenus(); return; }
+        _target?.Dispose(); _target = result;
+        _useNative = true;
+        _floating.Hide(); ConfigureMouse(); BuildMenus();
+        Notify("原生桌宠已校准 · 位置可通过托盘重设");
+    }
+
+    private void ClearTarget()
+    {
+        _calibrating = false; _useNative = false; _calibrationGeneration++; _calibrationTimer.Stop();
+        _target?.Dispose(); _target = null; _pet = null; _overlay.Hide();
+        ConfigureMouse(); BuildMenus();
+    }
+
+    private void ToggleSessions()
+    {
+        bool enabled = !_settings.Privacy.Sessions;
+        if (enabled && !Confirm("开启后，只读取本机 Codex sessions 目录中有界日志片段，用于任务状态与历史额度。日志可能含正文；本助手不保留或上传正文。历史数据可能并非当前账号。是否授权？")) return;
+        _settings = _settings with { Privacy = _settings.Privacy with { Sessions = enabled } };
+        ConfigureSessions(); Persist();
+    }
+
+    private static bool ApprovedLocalSessionRoot(string path)
+    {
+        try
+        {
+            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+            var root = Path.GetPathRoot(path);
+            if (root is null || new DriveInfo(root).DriveType != DriveType.Fixed) return false;
+            for (DirectoryInfo? directory = new DirectoryInfo(path); directory is not null; directory = directory.Parent)
+                if ((directory.Attributes & FileAttributes.ReparsePoint) != 0 || !directory.Exists) return false;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private void ConfigureSessions()
+    {
+        int generation = ++_sessionGeneration;
+        _sessions?.Dispose(); _sessions = null;
+        _motion?.Reset();
+        if (_snapshot is { Live: false }) _snapshot = null;
+        if (!_settings.Privacy.Sessions || _disposed) return;
+        if (!ApprovedLocalSessionRoot(_root)) { _status = "本地会话目录不存在或无法安全访问"; return; }
+        try
+        {
+            _sessions = new SessionPump(_root, (quota, update) => _app.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_disposed || generation != _sessionGeneration || !_settings.Privacy.Sessions) return;
+                if (quota is not null && quota.MayReplace(_snapshot)) _snapshot = quota;
+                if (update is not null)
+                {
+                    foreach (var signal in update.Signals) _motion?.Receive(signal, DateTimeOffset.Now);
+                    if (update.Completed) ShowCard(false);
+                }
+                RefreshCard();
+            })));
+            _status = "本地历史数据已授权";
+        }
+        catch { _status = "本地会话不可读 · 手动卡可用"; }
+    }
+
+    private void ToggleOnline()
+    {
+        bool enabled = !_settings.Privacy.Online;
+        if (enabled && !Confirm("仅通过你选择并经过 Windows 签名核验的官方 Codex CLI 执行 account/rateLimits/read 只读请求。需要联网，不直接读取令牌或发送 AI 任务。可随时关闭并终止请求。是否授权？")) return;
+        if (enabled && string.IsNullOrWhiteSpace(_settings.CodexCli) && !SelectCliPath()) return;
+        _settings = _settings with { Privacy = _settings.Privacy with { Online = enabled } };
+        ResetOnline();
+        Persist();
+        if (enabled) UpdateQuota(true);
+    }
+
+    private bool SelectCliPath()
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        { Title = "选择本机官方签名 Codex CLI（codex.exe）", Filter = "Codex CLI|codex.exe", CheckFileExists = true, Multiselect = false };
+        if (dialog.ShowDialog() != true) return false;
+        var path = Path.GetFullPath(dialog.FileName);
+        // No network access or account request merely from picking a file.
+        using var trust = PublisherTrust.OpenVerified(path, cli: true);
+        if (trust is null) { Notify("无法验证官方签名或产品身份（可能为未支持的 MSIX、证书缓存或版本）；不会运行此文件"); return false; }
+        if (_settings.Privacy.Online && !Confirm("在线额度已开启。切换至这一已验证的 CLI 后将立即尝试只读额度查询。是否确认切换并查询？")) return false;
+        _settings = _settings with { CodexCli = path };
+        return true;
+    }
+
+    private void SelectCli()
+    {
+        if (!SelectCliPath()) return;
+        ResetOnline(); Persist();
+        if (_settings.Privacy.Online) { Notify("官方 CLI 路径已核验，尝试只读查询"); UpdateQuota(true); }
+        else Notify("官方 CLI 路径已核验；在线额度保持关闭");
+    }
+
+    private void ResetOnline()
+    {
+        ++_onlineGeneration;
+        _online.Cancel(); _online.Dispose(); _online = new();
+        _quota.Reset();
+        if (_snapshot is { Live: true }) _snapshot = null;
+        // If local permission is still enabled, a subsequent local event restores
+        // only the new historical sample; never mix account buckets.
+        RefreshCard();
+    }
+
+    private async void UpdateQuota(bool manual)
+    {
+        if (!_settings.Privacy.Online || _disposed || _settings.CodexCli is null) return;
+        int generation = _onlineGeneration;
+        var decision = _quota.Decide(_snapshot, DateTimeOffset.Now, manual);
+        if (decision.Action != QuotaAction.Query) return;
+        _status = "正在验证并查询官方额度…";
+        string path = _settings.CodexCli;
+        var token = _online.Token;
+        var limits = await Task.Run(() => QuotaTransport.ReadAsync(path, token));
+        if (_disposed || generation != _onlineGeneration || token.IsCancellationRequested || !_settings.Privacy.Online) return;
+        var now = DateTimeOffset.Now;
+        bool success = limits is not null && !limits.NeedsUpdate(now);
+        if (limits is not null) _snapshot = new QuotaSnapshot(now, limits, Live: true);
+        _quota.Finish(success, now);
+        _status = success ? "已更新 · 右键设置" : "在线额度暂不可用 · 稍后重试";
+        RefreshCard();
+    }
+
+    private void ToggleMouse()
+    {
+        bool enabled = !_settings.Privacy.Mouse;
+        if (enabled && !Confirm("开启后被动监听全局左键按下、拖动及松开；只在已验证并校准的 Codex 桌宠窗口及角色轮廓内响应。不会拦截鼠标、监听键盘或保存点击。独立浮动桌宠点击不需要授权。是否开启？")) return;
+        _settings = _settings with { Privacy = _settings.Privacy with { Mouse = enabled } };
+        ConfigureMouse(); Persist();
+    }
+
+    private void ConfigureMouse()
+    {
+        _mouse?.Dispose(); _mouse = null;
+        if (!_settings.Privacy.Mouse || _disposed || _target is null || !_useNative) return;
+        _mouse = new MouseMonitor(() => _target?.WindowMatches() == true ? (_target.Window, _pet) : (IntPtr.Zero, null),
+            () => _app.Dispatcher.BeginInvoke(new Action(() => { if (_settings.Privacy.Mouse && !_disposed) ShowCard(true); })),
+            p => _pet is PixelRect rect && _art?.Hit(rect, p) == true);
+        if (!_mouse.IsRunning) _status = "鼠标监听不可用 · 托盘手动显示";
+    }
+
+    private void ToggleScreen()
+    {
+        bool enabled = !_settings.Privacy.Screen;
+        if (enabled && !Confirm("开启后，仅从已核验并校准的 Codex 窗口局部客户端区域采样少量颜色像素，保守判断头顶是否有内容；不录制屏幕、不保存或上传图像，无法读取时自动采用侧边布局。是否授权？")) return;
+        _settings = _settings with { Privacy = _settings.Privacy with { Screen = enabled } };
+        Persist();
+    }
+
+    private void ToggleStartup()
+    {
+        bool enabled = !StartupPreference.Enabled();
+        if (enabled && !Confirm("将当前 GPT Assistant 程序路径注册到当前用户的登录启动项（无需管理员权限）。可随时关闭，是否开启？")) return;
+        if (!StartupPreference.Set(enabled)) Notify("无法更新启动项；可能已有其他版本");
+        BuildMenus();
+    }
+
+    private void ShowCard(bool manual)
+    {
+        if (_disposed) return;
+        _hideAt = DateTimeOffset.Now.AddSeconds(5); _menuOpen = false;
+        RefreshCard();
+        if (!_card.IsVisible) _card.Show();
+        PositionCard();
+        if (manual) UpdateQuota(true);
+    }
+
+    private void PositionCard()
+    {
+        PixelRect? pet = FloatingVisible ? _floating.Bounds : _useNative ? _pet : null;
+        IntPtr monitor;
+        if (pet is PixelRect p)
+            monitor = Native.MonitorFromPoint(new Native.Point(p.Left + p.Width / 2, p.Top + p.Height / 2), 2);
+        else
+            monitor = Native.GetCursorPos(out var point) ? Native.MonitorFromPoint(point, 2) : Native.MonitorFromPoint(new Native.Point(0,0), 2);
+        double scale = Native.Scale(monitor);
+        bool occupied = _useNative && (pet is not PixelRect actual || !_settings.Privacy.Screen || _target?.HeadOccupied(actual) != false);
+        var placement = PlacementPolicy.Place(Native.WorkArea(monitor), pet, (int)Math.Round(QuotaCard.CardWidth * scale),
+            (int)Math.Round(QuotaCard.CardHeight * scale), occupied, (int)Math.Round(10 * scale));
+        _card.Place(placement);
+    }
+
+    private void RefreshCard()
+    {
+        if (_disposed) return;
+        _card.ApplyTheme(_settings.Theme, _settings.Profile);
+        _card.Refresh(_snapshot, _settings.Profile, _status, DateTimeOffset.Now, _quota.Failures > 0);
+    }
+
+    private System.Windows.Media.Imaging.BitmapSource? Frame(MotionPose pose, DateTimeOffset now)
+    {
+        if (_lastPoseRow != pose.Row) { _lastPoseRow = pose.Row; _poseStarted = now; }
+        return _art?.Frame(pose, now - _poseStarted);
+    }
+
+    private void Tick()
+    {
+        if (_disposed) return;
+        var now = DateTimeOffset.Now;
+        if (!_calibrating && now - _lastPosition >= TimeSpan.FromMilliseconds(350))
+        {
+            _lastPosition = now;
+            if (_target is not null && !_target.WindowMatches())
+            {
+                _target.Dispose(); _target = null; _useNative = false; _overlay.Hide(); _pet = null;
+                ConfigureMouse(); BuildMenus();
+                _status = _settings.Floating ? "匹配窗口已关闭 · 已恢复浮动桌宠" : "匹配窗口已关闭 · 托盘手动显示";
+            }
+            _pet = _useNative ? _target?.Bounds() : null;
+            if (_settings.Privacy.Mouse && _useNative && _target is not null && _mouse is null) ConfigureMouse();
+            if ((!_settings.Privacy.Mouse || !_useNative || _target is null) && _mouse is not null) ConfigureMouse();
+            if (_card.IsVisible && !_menuOpen) PositionCard();
+        }
+        if (_art is not null && _motion is not null)
+        {
+            if (FloatingVisible)
+            {
+                var pose = _settings.Motion ? _motion.Current(now, visible: true) : new MotionPose(0, 0);
+                if (_settings.Motion && _floating.DragMotion is MotionKind moving)
+                    pose = _art.Timing.Frame(moving, TimeSpan.FromMilliseconds(Environment.TickCount64 % 60000));
+                else if (_settings.Motion && pose.Row == 0 && _floating.HoverDirection is int direction)
+                    pose = new MotionPose(9 + direction / 8, direction % 8);
+                var image = Frame(pose, now);
+                if (image is not null)
+                {
+                    _art.SetHitFrame(image);
+                    _floating.Present(image, _art.Hit);
+                }
+                _overlay.Hide();
+            }
+            else
+            {
+                _floating.Hide();
+                var pose = _motion.Current(now, visible: _pet is not null);
+                if (_settings.Motion && _settings.Privacy.Sessions && _pet is PixelRect rect && pose.Row != 0 &&
+                    Frame(pose, now) is { } image)
+                {
+                    _art.SetHitFrame(image); _overlay.Present(image, rect);
+                }
+                else { _art.SetHitFrame(null); _overlay.Hide(); }
+            }
+        }
+        else { _overlay.Hide(); _floating.Hide(); }
+
+        if (_card.IsVisible && !_menuOpen && now >= _hideAt) _card.Hide();
+        if (now - _lastDisplay >= TimeSpan.FromSeconds(1))
+        {
+            _lastDisplay = now; if (_card.IsVisible) RefreshCard(); UpdateQuota(false);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true; _pulse.Stop(); _calibrationTimer.Stop();
+        _sessions?.Dispose(); _online.Cancel(); _online.Dispose();
+        _mouse?.Dispose(); _target?.Dispose();
+        try { _card.Close(); } catch (InvalidOperationException) { }
+        try { _overlay.Close(); } catch (InvalidOperationException) { }
+        try { _floating.Close(); } catch (InvalidOperationException) { }
+        _tray.Visible = false; _tray.Dispose();
+    }
+}
+
+internal static class SelfTest
+{
+    private static void SavePng(System.Windows.Media.Imaging.BitmapSource image, string path)
+    {
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        encoder.Save(file);
+    }
+
+    public static int Run()
+    {
+        // No AppController, registry, settings, hooks, host/window lookup, account
+        // or session operations. STA WPF controls are built but not displayed.
+        try
+        {
+            var work = new PixelRect(-1920, 0, 0, 1040);
+            var pet = new PixelRect(-180, 860, -40, 1012);
+            foreach (bool occupied in new[] { true, false })
+            {
+                var card = PlacementPolicy.Place(work, pet, 326, 218, occupied, 10);
+                if (!work.Contains(card) || pet.Intersects(card)) throw new InvalidOperationException("placement");
+            }
+            foreach (var screen in new[] { new PixelRect(0,0,1920,1040), new PixelRect(-1600,-800,0,100), new PixelRect(1920,0,4480,1400) })
+            foreach (int scale in new[] { 1, 2 })
+            foreach (int x in new[] { screen.Left + 8, (screen.Left + screen.Right) / 2, screen.Right - 148*scale })
+            foreach (int y in new[] { screen.Top + 8, (screen.Top + screen.Bottom) / 2, screen.Bottom - 164*scale })
+            {
+                var anchor = new PixelRect(x,y,x+136*scale,y+148*scale);
+                foreach (bool occupied in new[] { false,true })
+                {
+                    var result = PlacementPolicy.Place(screen, anchor, 326*scale, 218*scale, occupied, 10);
+                    if (!screen.Contains(result)) throw new InvalidOperationException("DPI/multi-monitor layout");
+                    if (result.Intersects(anchor) && screen.Width > 2*(326+136)*scale && screen.Height > (218+148)*scale)
+                        throw new InvalidOperationException("avoidable overlap");
+                }
+            }
+            var privacy = new PrivacyOptions();
+            if (privacy.Sessions || privacy.Online || privacy.Mouse || privacy.Screen) throw new InvalidOperationException("privacy defaults");
+            var click = new ClickFilter();
+            if (click.Handle(0x201, new(10,10), 1, true, 6) ||
+                !click.Handle(0x202, new(12,12), 200, true, 6)) throw new InvalidOperationException("click");
+            click.Handle(0x201, new(10,10), 1, true, 6);
+            click.Handle(0x200, new(40,10), 50, true, 6);
+            if (click.Handle(0x202, new(10,10), 200, true, 6)) throw new InvalidOperationException("drag");
+            click.Handle(0x201, new(10,10), 1, true, 6);
+            if (click.Handle(0x202, new(10,10), 1000, true, 6)) throw new InvalidOperationException("hold");
+            click.Handle(0x201, new(10,10), 1, false, 6);
+            if (click.Handle(0x202, new(10,10), 100, true, 6)) throw new InvalidOperationException("foreign click");
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var window = new QuotaCard();
+            var now = DateTimeOffset.Now;
+            var sample = new QuotaSnapshot(now, new QuotaLimits("plus", new QuotaWindow(28, 300, now.AddHours(1)), new QuotaWindow(78, 10080, now.AddDays(1))), Live: true);
+            string? previewDir = Environment.GetEnvironmentVariable("GPT_ASSISTANT_TEST_PREVIEW_DIR");
+            if (!string.IsNullOrWhiteSpace(previewDir))
+            {
+                if (!Path.IsPathFullyQualified(previewDir)) throw new InvalidOperationException("preview destination");
+                Directory.CreateDirectory(previewDir);
+                if (Directory.EnumerateFileSystemEntries(previewDir).Any()) throw new InvalidOperationException("preview directory must be empty");
+            }
+            foreach (var profile in Profiles.All)
+            {
+                foreach (bool dark in new[] { false, true })
+                {
+                    window.ApplyTheme("light", profile.Id, darkOverride: dark);
+                    window.Refresh(sample, profile.Id, "模拟额度 · 本地离线测试", now, false);
+                    if (previewDir is not null)
+                    {
+                        var element = (FrameworkElement)window.Content;
+                        var size = new Size(QuotaCard.CardWidth, QuotaCard.CardHeight);
+                        element.Measure(size); element.Arrange(new Rect(size)); element.UpdateLayout();
+                        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(size.Width * 2), (int)(size.Height * 2), 192, 192, System.Windows.Media.PixelFormats.Pbgra32);
+                        bitmap.Render(element);
+                        SavePng(bitmap, Path.Combine(previewDir, profile.Id + (dark ? "-dark.png" : "-light.png")));
+                    }
+                }
+                if (PetArtwork.Load(profile.Id) is not PetArtwork art) throw new InvalidOperationException("asset " + profile.Id);
+                var motion = new MotionStateMachine(art.Timing, greet: false);
+                motion.Receive(new MotionSignal(MotionSignalKind.Start, "demo"), now);
+                if (art.Frame(motion.Current(now)) is not { } fixture) throw new InvalidOperationException("frame");
+                if (previewDir is not null) SavePng(fixture, Path.Combine(previewDir, profile.Id + "-working.png"));
+                if (art.Frame(new MotionPose(3,1), TimeSpan.FromMilliseconds(350)) is null) throw new InvalidOperationException("wave");
+                art.SetHitFrame(null);
+            }
+            // Construct but never initialize/show an HWND for the fallback.
+            var floating = new FloatingPet(() => throw new InvalidOperationException("unexpected callback"));
+            floating.Close();
+            window.Close(); app.Shutdown();
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine("Offline self-test failed: " + ex.GetType().Name + ": " + ex.Message); return 1; }
+    }
+}

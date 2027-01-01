@@ -1,0 +1,41 @@
+# GPT Assistant for Windows (0.9.0 development preview)
+
+这是独立 Windows 开发版，尚未成为 1.0.0 正式版。当前公开 macOS 0.9.0 Release 不受影响。原生 Windows 10/11 兼容性以实际设备验收为准，x64 与 ARM64 分别验证。Windows 原生客户端可能存在自定义宠物加载问题（见 Codex 上游 [#20730](https://github.com/openai/codex/issues/20730) 与 [#33220](https://github.com/openai/codex/issues/33220)）；本项目不修改宿主，也不声称修复上游问题。
+
+## 使用
+
+1. 下载对应 Windows 架构的开发测试 ZIP，完整解压至自己选定的目录。不要只移动 EXE（它依赖同目录运行库和资产）。在 Task Manager / 系统信息确认 Windows x64 或 ARM64。
+2. 启动 `GptAssistant.Windows.exe`，默认显示独立浮动桌宠。轻点角色或托盘图标 →「显示用量卡」弹出卡片；拖动独立桌宠可移动位置，卡片约 5 秒自动关闭。右键卡片、角色或托盘打开菜单。
+3. 右键 →「匹配角色」选择小蕾米或小白 A/B/C；「外观主题」可跟随系统或选浅色、深色，「任务动画」可开关。独立桌宠不依赖 Codex 原生宠物加载；原生匹配是可选功能。在托盘选择「校准已验证 Codex 桌宠」后 4 秒内将指针置于原生桌宠中心。签名或定位不能核验时保留独立浮动桌宠/手动卡片；必要时清除校准或重新选择大小。
+4. 隐私选项均默认关闭，右键菜单逐项审阅后开启所需功能：启用「本地会话日志」才读取有界本机记录，启用「在线只读额度」并选择可核验官方签名的 `codex.exe` 才尝试联网。无法核验签名则不会执行该文件。额度显示区分本地历史记录（账户未确认）与成功联网查询；过期额度显示待确认，不能把预估 100% 当成已到账。
+5. 原生宠物的「鼠标桌宠联动」「窗口局部屏幕采样」也分别需授权；浮动桌宠点击无需全局鼠标权限。启用局部采样只为辅助消息避让，不保存、上传像素或录制画面，失效时走保守布局。「登录时启动」仅当前用户，默认不注册；移动程序前关闭登录启动并退出，卸载时关闭启动项、退出并删除自己解压的目录。
+
+开发包未进行 Authenticode 签名。只从可核验来源获取并对照 SHA256SUMS.txt，理解风险后试用；不关闭 SmartScreen、UAC、系统保护或安全软件。Windows 真机验收完成前，不把开发包当正式兼容承诺。
+
+## 构建与离线验证
+
+安装微软 .NET 10 LTS SDK。在 Windows 运行：
+
+```powershell
+dotnet run --project Windows/GptAssistant.Core.Tests/GptAssistant.Core.Tests.csproj -c Release -- assets/assistant/remielle/timing.json assets/assistant/a/timing.json assets/assistant/b2/timing.json assets/assistant/seat/timing.json
+dotnet publish Windows/GptAssistant.Windows/GptAssistant.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o Windows/artifacts/app
+```
+
+ARM64 使用 `-r win-arm64`。离线应用自测仅使用虚构数据，不读取账号/session 或运行真正的 Codex CLI：
+
+```powershell
+$p = Start-Process Windows/artifacts/app/GptAssistant.Windows.exe -ArgumentList '--self-test' -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "Offline smoke failed" }
+```
+
+源码为独立开发的 C# / WPF 应用；平台共用核心逻辑与合成测试、Windows 系统交互和 UI 分层。四角色 PNG 是仓库中当前匹配 WebP 图集的无损转换，不改变角色的原权利。代码采取非商业许可，图集遵循随包 NOTICE.md。ZIP 包内含许可和来源文件。
+
+## 验收边界
+
+Windows hosted CI 只验证编译、合成核心回归、离线应用自检，不代表真实 Codex 的窗口结构、账户查询和权限都已验证。真实 Windows 上需确认：
+- 原生桌宠/独立桌宠显示、拖动、手动及自动弹卡；
+- 本机真实会话与额度只读刷新、账户切换、重置、取消及并发；
+- 150%/200% DPI、多显示器、任务栏、窗口遮挡、主题切换；
+- 权限默认关闭及撤销后的行为、退出无残留、自启动、安装和卸载。
+
+全部目标场景确认可用后再发布统一 1.0.0。
