@@ -1,0 +1,76 @@
+name: Windows development validation
+on:
+  push:
+    branches: [windows-dev]
+    paths:
+      - 'Windows/**'
+      - '.github/workflows/windows-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-dev-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            rid: win-x64
+          - runner: windows-11-arm
+            rid: win-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: .NET SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.405'
+      - name: Core synthetic regressions
+        run: dotnet run --project Windows/GptAssistant.Core.Tests/GptAssistant.Core.Tests.csproj --configuration Release -- assets/assistant/remielle/timing.json assets/assistant/a/timing.json assets/assistant/b2/timing.json assets/assistant/seat/timing.json
+      - name: Publish self-contained Windows development package
+        run: |
+          dotnet publish Windows/GptAssistant.Windows/GptAssistant.Windows.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=false -o Windows/artifacts/app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item LICENSE, NOTICE.md -Destination Windows/artifacts/app
+          Copy-Item Windows/README.md -Destination Windows/artifacts/app/README-Windows.md
+      - name: Offline application smoke
+        run: |
+          New-Item -ItemType Directory -Path Windows/artifacts/preview -Force | Out-Null
+          $env:GPT_ASSISTANT_TEST_PREVIEW_DIR = (Resolve-Path Windows/artifacts/preview).Path
+          $p = Start-Process -FilePath Windows/artifacts/app/GptAssistant.Windows.exe -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "Offline smoke failed: $($p.ExitCode)" }
+          $previews = @(Get-ChildItem Windows/artifacts/preview -Filter *.png)
+          if ($previews.Count -ne 12) { throw "Expected 12 mock preview images, got $($previews.Count)" }
+          $previews | Select-Object Name, Length
+      - name: Package verified development build
+        run: |
+          $out = "Windows/artifacts/GPT-Assistant-0.9.0-${{ matrix.rid }}-preview.zip"
+          Compress-Archive -Path Windows/artifacts/app/* -DestinationPath $out
+          $hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $out)" | Set-Content -Encoding ascii Windows/artifacts/SHA256SUMS.txt
+          Write-Output $hash
+      - name: Upload temporary preview artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: GPT-Assistant-Windows-${{ matrix.rid }}-preview
+          path: |
+            Windows/artifacts/*.zip
+            Windows/artifacts/SHA256SUMS.txt
+            Windows/artifacts/preview/*.png
+          retention-days: 1
+          if-no-files-found: error
