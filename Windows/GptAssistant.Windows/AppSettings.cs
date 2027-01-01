@@ -12,6 +12,7 @@ internal sealed record AppSettings
     public string Profile { get; init; } = "remielle";
     public string Theme { get; init; } = "system";
     public bool Motion { get; init; } = true;
+    public CardTriggerSettings CardTriggers { get; init; } = new();
     public bool Floating { get; init; } = true;
     public string? CodexCli { get; init; }
     private static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GPT Assistant");
@@ -26,6 +27,7 @@ internal sealed record AppSettings
             return settings with
             {
                 Privacy = settings.Privacy ?? new(),
+                CardTriggers = (settings.CardTriggers ?? new()).Normalize(),
                 Profile = Profiles.Valid(settings.Profile) ? settings.Profile : "remielle",
                 Theme = settings.Theme is "system" or "light" or "dark" ? settings.Theme : "system"
             };

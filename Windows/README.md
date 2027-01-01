@@ -1,6 +1,6 @@
-# GPT Assistant for Windows 1.0.0
+# GPT Assistant for Windows 1.1.0
 
-这是 GPT Assistant 的独立 Windows 1.0.0 版。核心功能已在 Windows x64 和 Microsoft Store Codex 实机验收；ARM64 已通过 Windows CI，实体设备尚未实测；保留源码与 CI，本版只提供 Windows x64 预编译包。Windows 10/11 为构建目标，不作所有设备的兼容保证。Windows 原生客户端可能存在自定义宠物加载问题（见 Codex 上游 [#20730](https://github.com/openai/codex/issues/20730) 与 [#33220](https://github.com/openai/codex/issues/33220)）；本项目不修改宿主，也不声称修复上游问题。
+这是 GPT Assistant 的独立 Windows 1.1.0 版。1.0.0 核心功能已在 Windows x64 和 Microsoft Store Codex 实机验收；ARM64 已通过 Windows CI，实体设备尚未实测；保留源码与 CI，本版只提供 Windows x64 预编译包。Windows 10/11 为构建目标，不作所有设备的兼容保证。Windows 原生客户端可能存在自定义宠物加载问题（见 Codex 上游 [#20730](https://github.com/openai/codex/issues/20730) 与 [#33220](https://github.com/openai/codex/issues/33220)）；本项目不修改宿主，也不声称修复上游问题。
 
 ## 使用
 
@@ -11,6 +11,12 @@
 5. 原生宠物的「鼠标桌宠联动」「窗口局部屏幕采样」也分别需授权；浮动桌宠点击无需全局鼠标权限。启用局部采样只为辅助消息避让，不保存、上传像素或录制画面，失效时走保守布局。「登录时启动」仅当前用户，默认不注册；移动程序前关闭登录启动并退出，卸载时关闭启动项、退出并删除自己解压的目录。
 
 发行包未进行 Authenticode 签名。只从可核验来源获取并对照 SHA256SUMS.txt，理解风险后试用；不关闭 SmartScreen、UAC、系统保护或安全软件。不可把单台实机验证和 CI 当成所有设备的兼容承诺。
+
+## 用量卡弹出方式
+
+右键角色、卡片或托盘的「用量卡弹出方式」中，可独立勾选「任务完成时」（默认开启）、「点击桌宠时」（默认开启）和「按时间间隔」（默认关闭）。定时间隔默认 15 分钟，可选 5 / 10 / 15 / 30 / 60 分钟，或自定义 1–1440 分钟。完成和定时可同时开启；全部关闭后，托盘「显示用量卡」仍可使用。
+
+任务完成仍会按授权刷新额度，即使不弹卡。在线刷新合并、约 60 秒限频，失败退避；未授权不会联网。睡眠期间不补弹；短时间重复触发合并。
 
 ## 构建与离线验证
 

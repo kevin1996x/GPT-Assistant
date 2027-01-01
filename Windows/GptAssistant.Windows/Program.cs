@@ -39,6 +39,8 @@ internal sealed class AppController : IDisposable
     private readonly DispatcherTimer _pulse;
     private readonly DispatcherTimer _calibrationTimer;
     private AppSettings _settings;
+    private readonly CardTriggerPolicy _cardTriggers;
+    private static TimeSpan MonotonicNow => TimeSpan.FromMilliseconds(Environment.TickCount64);
     private PetArtwork? _art;
     private MotionStateMachine? _motion;
     private CalibratedTarget? _target;
@@ -49,12 +51,15 @@ internal sealed class AppController : IDisposable
     private QuotaSnapshot? _snapshot;
     private CancellationTokenSource _online = new();
     private int _sessionGeneration, _onlineGeneration, _calibrationGeneration;
-    private DateTimeOffset _hideAt;
-    private DateTimeOffset _lastDisplay = DateTimeOffset.MinValue;
-    private DateTimeOffset _lastPosition = DateTimeOffset.MinValue;
+    private TimeSpan _hideAt;
+    private TimeSpan _lastDisplay = TimeSpan.FromSeconds(-1);
+    private TimeSpan _lastPosition = TimeSpan.FromSeconds(-1);
     private DateTimeOffset _poseStarted = DateTimeOffset.MinValue;
     private int _lastPoseRow = -1;
-    private bool _menuOpen, _disposed, _calibrating, _useNative;
+    private bool _disposed, _calibrating, _useNative;
+    private int _modalDepth;
+    private bool MenuOpen => _modalDepth>0 || _tray.ContextMenuStrip?.Visible == true ||
+        _card.ContextMenu?.IsOpen == true || _floating.ContextMenu?.IsOpen == true || _calibrating;
     private bool FloatingVisible => !_useNative && _settings.Floating;
     private int _petSize = 112;
     private string _status = "右键设置 · 托盘手动显示";
@@ -64,15 +69,14 @@ internal sealed class AppController : IDisposable
     {
         _app = app;
         _settings = AppSettings.Load();
-        _floating = new FloatingPet(() => ShowCard(true));
+        _cardTriggers = new CardTriggerPolicy(_settings.CardTriggers, MonotonicNow);
+        _floating = new FloatingPet(() => TriggerCard(CardTrigger.PetClick));
         _tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "GPT Assistant", Visible = true };
         _tray.MouseClick += (_, e) =>
         {
             if (e.Button == Forms.MouseButtons.Left)
-                _app.Dispatcher.BeginInvoke(new Action(() => ShowCard(true)));
+                _app.Dispatcher.BeginInvoke(new Action(() => TriggerCard(CardTrigger.Explicit)));
         };
-        _card.ContextMenuOpening += (_, _) => { _menuOpen = true; };
-        _card.ContextMenuClosing += (_, _) => { _menuOpen = false; _hideAt = DateTimeOffset.Now.AddSeconds(5); };
         LoadArt();
         BuildMenus();
         _calibrationTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
@@ -91,8 +95,46 @@ internal sealed class AppController : IDisposable
         BuildMenus();
     }
 
-    private static bool Confirm(string message) =>
-        MessageBox.Show(message, "GPT Assistant · 隐私与功能授权", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) == MessageBoxResult.Yes;
+    private bool Confirm(string message)
+    {
+        _modalDepth++;
+        try { return MessageBox.Show(message, "GPT Assistant · 隐私与功能授权", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) == MessageBoxResult.Yes; }
+        finally { _modalDepth--; ExtendVisibleCard(); }
+    }
+
+    private void ExtendVisibleCard()
+    {
+        if (_card.IsVisible) _hideAt=MonotonicNow+TimeSpan.FromSeconds(5);
+    }
+
+    private void SetCardTriggers(CardTriggerSettings options)
+    {
+        _settings=_settings with { CardTriggers=options.Normalize() };
+        _cardTriggers.Configure(_settings.CardTriggers,MonotonicNow);
+        Persist();
+    }
+
+    private void SetInterval(int minutes) =>
+        SetCardTriggers(_settings.CardTriggers with { IntervalMinutes=minutes });
+
+    private static readonly int[] TimerIntervals={5,10,15,30,60};
+
+    private void SetCustomInterval()
+    {
+        using var dialog=new Forms.Form { Text="自定义定时间隔", AutoSize=true, AutoSizeMode=Forms.AutoSizeMode.GrowAndShrink,
+            FormBorderStyle=Forms.FormBorderStyle.FixedDialog, MinimizeBox=false, MaximizeBox=false,
+            StartPosition=Forms.FormStartPosition.CenterScreen, ShowInTaskbar=false };
+        using var layout=new Forms.FlowLayoutPanel { AutoSize=true, FlowDirection=Forms.FlowDirection.TopDown, Padding=new System.Windows.Forms.Padding(12) };
+        using var label=new Forms.Label { Text="输入分钟数（1–1440）", AutoSize=true };
+        using var number=new Forms.NumericUpDown { Minimum=1, Maximum=1440, Value=_settings.CardTriggers.IntervalMinutes, Width=160 };
+        using var ok=new Forms.Button { Text="确定", DialogResult=Forms.DialogResult.OK };
+        using var cancel=new Forms.Button { Text="取消", DialogResult=Forms.DialogResult.Cancel };
+        layout.Controls.AddRange(new Forms.Control[] {label,number,ok,cancel}); dialog.Controls.Add(layout);
+        dialog.AcceptButton=ok; dialog.CancelButton=cancel;
+        _modalDepth++;
+        try { if(dialog.ShowDialog()==Forms.DialogResult.OK) SetInterval((int)number.Value); }
+        finally { _modalDepth--; ExtendVisibleCard(); }
+    }
 
     private void Notify(string text)
     {
@@ -111,7 +153,28 @@ internal sealed class AppController : IDisposable
             item.Click += (_, _) => _app.Dispatcher.BeginInvoke(action);
             menu.Items.Add(item);
         }
-        Add("显示用量卡", () => ShowCard(true));
+        Add("显示用量卡", () => TriggerCard(CardTrigger.Explicit));
+        var triggers=new Forms.ToolStripMenuItem("用量卡弹出方式");
+        void TriggerOption(string label,Action action,bool check)
+        {
+            var item=new Forms.ToolStripMenuItem(label) { Checked=check };
+            item.Click+=(_,_)=>_app.Dispatcher.BeginInvoke(action);
+            triggers.DropDownItems.Add(item);
+        }
+        TriggerOption("任务完成时", ()=>SetCardTriggers(_settings.CardTriggers with { Completion=!_settings.CardTriggers.Completion }),_settings.CardTriggers.Completion);
+        TriggerOption("点击桌宠时", ()=>SetCardTriggers(_settings.CardTriggers with { PetClick=!_settings.CardTriggers.PetClick }),_settings.CardTriggers.PetClick);
+        TriggerOption("按时间间隔", ()=>SetCardTriggers(_settings.CardTriggers with { Timed=!_settings.CardTriggers.Timed }),_settings.CardTriggers.Timed);
+        var intervals=new Forms.ToolStripMenuItem("定时间隔");
+        foreach(int minutes in TimerIntervals)
+        {
+            var option=new Forms.ToolStripMenuItem(minutes+" 分钟") { Checked=_settings.CardTriggers.IntervalMinutes==minutes };
+            option.Click+=(_,_)=>_app.Dispatcher.BeginInvoke(new Action(()=>SetInterval(minutes)));
+            intervals.DropDownItems.Add(option);
+        }
+        var custom=new Forms.ToolStripMenuItem("自定义… ("+_settings.CardTriggers.IntervalMinutes+" 分钟)") { Checked=!TimerIntervals.Contains(_settings.CardTriggers.IntervalMinutes) };
+        custom.Click+=(_,_)=>_app.Dispatcher.BeginInvoke(new Action(SetCustomInterval));
+        intervals.DropDownItems.Add(custom);triggers.DropDownItems.Add(intervals);menu.Items.Add(triggers);
+        menu.Closed+=(_,_)=>_app.Dispatcher.BeginInvoke(new Action(ExtendVisibleCard));
         Add("显示独立浮动桌宠", ToggleFloating, true, FloatingVisible);
         Add("任务动画", () => { _settings = _settings with { Motion = !_settings.Motion }; Persist(); }, true, _settings.Motion);
         var match = new Forms.ToolStripMenuItem("匹配角色");
@@ -167,7 +230,25 @@ internal sealed class AppController : IDisposable
             item.Click += (_, _) => action();
             menu.Items.Add(item);
         }
-        Add("显示/刷新额度卡", () => ShowCard(true));
+        Add("显示/刷新额度卡", () => TriggerCard(CardTrigger.Explicit));
+        var triggers=new MenuItem { Header="用量卡弹出方式" };
+        void TriggerOption(string label,Action action,bool check)
+        {
+            var item=new MenuItem { Header=label, IsCheckable=true, IsChecked=check };
+            item.Click+=(_,_)=>action();triggers.Items.Add(item);
+        }
+        TriggerOption("任务完成时", ()=>SetCardTriggers(_settings.CardTriggers with { Completion=!_settings.CardTriggers.Completion }),_settings.CardTriggers.Completion);
+        TriggerOption("点击桌宠时", ()=>SetCardTriggers(_settings.CardTriggers with { PetClick=!_settings.CardTriggers.PetClick }),_settings.CardTriggers.PetClick);
+        TriggerOption("按时间间隔", ()=>SetCardTriggers(_settings.CardTriggers with { Timed=!_settings.CardTriggers.Timed }),_settings.CardTriggers.Timed);
+        var intervals=new MenuItem { Header="定时间隔" };
+        foreach(int minutes in TimerIntervals)
+        {
+            var option=new MenuItem { Header=minutes+" 分钟", IsCheckable=true, IsChecked=_settings.CardTriggers.IntervalMinutes==minutes };
+            option.Click+=(_,_)=>SetInterval(minutes);intervals.Items.Add(option);
+        }
+        var custom=new MenuItem { Header="自定义… ("+_settings.CardTriggers.IntervalMinutes+" 分钟)", IsCheckable=true, IsChecked=!TimerIntervals.Contains(_settings.CardTriggers.IntervalMinutes) };
+        custom.Click+=(_,_)=>SetCustomInterval();intervals.Items.Add(custom);triggers.Items.Add(intervals);menu.Items.Add(triggers);
+        menu.Closed+=(_,_)=>ExtendVisibleCard();
         Add("独立浮动桌宠", ToggleFloating, true, FloatingVisible);
         var profiles = new MenuItem { Header = "匹配角色" };
         foreach (var character in Profiles.All)
@@ -304,7 +385,7 @@ internal sealed class AppController : IDisposable
                 if (update is not null)
                 {
                     foreach (var signal in update.Signals) _motion?.Receive(signal, DateTimeOffset.Now);
-                    if (update.Completed) ShowCard(false);
+                    if (update.Completed) TriggerCard(CardTrigger.Completion);
                 }
                 RefreshCard();
             })));
@@ -334,7 +415,9 @@ internal sealed class AppController : IDisposable
         }
         var dialog = new Microsoft.Win32.OpenFileDialog
         { Title = "选择本机官方签名 Codex CLI（codex.exe）", Filter = "Codex CLI|codex.exe", CheckFileExists = true, Multiselect = false };
-        if (dialog.ShowDialog() != true) return false;
+        _modalDepth++;
+        try { if (dialog.ShowDialog() != true) return false; }
+        finally { _modalDepth--; ExtendVisibleCard(); }
         var path = Path.GetFullPath(dialog.FileName);
         // No network access or account request merely from picking a file.
         using var trust = PublisherTrust.OpenVerified(path, cli: true);
@@ -363,11 +446,11 @@ internal sealed class AppController : IDisposable
         RefreshCard();
     }
 
-    private async void UpdateQuota(bool manual)
+    private async void UpdateQuota(bool manual, bool automatic=false)
     {
         if (!_settings.Privacy.Online || _disposed || _settings.CodexCli is null) return;
         int generation = _onlineGeneration;
-        var decision = _quota.Decide(_snapshot, DateTimeOffset.Now, manual);
+        var decision = _quota.Decide(_snapshot, DateTimeOffset.Now, manual, automatic);
         if (decision.Action != QuotaAction.Query) return;
         _status = "正在验证并查询官方额度…";
         string path = _settings.CodexCli;
@@ -395,7 +478,7 @@ internal sealed class AppController : IDisposable
         _mouse?.Dispose(); _mouse = null;
         if (!_settings.Privacy.Mouse || _disposed || _target is null || !_useNative) return;
         _mouse = new MouseMonitor(() => _target?.WindowMatches() == true ? (_target.Window, _pet) : (IntPtr.Zero, null),
-            () => _app.Dispatcher.BeginInvoke(new Action(() => { if (_settings.Privacy.Mouse && !_disposed) ShowCard(true); })),
+            () => _app.Dispatcher.BeginInvoke(new Action(() => { if (_settings.Privacy.Mouse && !_disposed) TriggerCard(CardTrigger.PetClick); })),
             p => _pet is PixelRect rect && _art?.Hit(rect, p) == true);
         if (!_mouse.IsRunning) _status = "鼠标监听不可用 · 托盘手动显示";
     }
@@ -416,14 +499,23 @@ internal sealed class AppController : IDisposable
         BuildMenus();
     }
 
-    private void ShowCard(bool manual)
+    private void TriggerCard(CardTrigger trigger)
     {
         if (_disposed) return;
-        _hideAt = DateTimeOffset.Now.AddSeconds(5); _menuOpen = false;
-        RefreshCard();
-        if (!_card.IsVisible) _card.Show();
-        PositionCard();
-        if (manual) UpdateQuota(true);
+        var decision=_cardTriggers.Handle(trigger,MonotonicNow,MenuOpen);
+        if(decision.Show)
+        {
+            _hideAt=MonotonicNow+TimeSpan.FromSeconds(5);
+            RefreshCard();
+            if(!_card.IsVisible)_card.Show();
+            PositionCard();
+        }
+        if(decision.Refresh)
+        {
+            if(_settings.Privacy.Sessions)_sessions?.RequestRefresh();
+            bool manual=trigger is CardTrigger.Explicit or CardTrigger.PetClick;
+            UpdateQuota(manual,automatic:!manual);
+        }
     }
 
     private void PositionCard()
@@ -458,9 +550,10 @@ internal sealed class AppController : IDisposable
     {
         if (_disposed) return;
         var now = DateTimeOffset.Now;
-        if (!_calibrating && now - _lastPosition >= TimeSpan.FromMilliseconds(350))
+        var monotonic=MonotonicNow;
+        if (!_calibrating && monotonic - _lastPosition >= TimeSpan.FromMilliseconds(350))
         {
-            _lastPosition = now;
+            _lastPosition = monotonic;
             if (_target is not null && !_target.WindowMatches())
             {
                 _target.Dispose(); _target = null; _useNative = false; _overlay.Hide(); _pet = null;
@@ -470,7 +563,7 @@ internal sealed class AppController : IDisposable
             _pet = _useNative ? _target?.Bounds() : null;
             if (_settings.Privacy.Mouse && _useNative && _target is not null && _mouse is null) ConfigureMouse();
             if ((!_settings.Privacy.Mouse || !_useNative || _target is null) && _mouse is not null) ConfigureMouse();
-            if (_card.IsVisible && !_menuOpen) PositionCard();
+            if (_card.IsVisible && !MenuOpen) PositionCard();
         }
         if (_art is not null && _motion is not null)
         {
@@ -503,10 +596,13 @@ internal sealed class AppController : IDisposable
         }
         else { _overlay.Hide(); _floating.Hide(); }
 
-        if (_card.IsVisible && !_menuOpen && now >= _hideAt) _card.Hide();
-        if (now - _lastDisplay >= TimeSpan.FromSeconds(1))
+        if (_card.IsVisible && !MenuOpen && monotonic >= _hideAt) _card.Hide();
+        if (monotonic - _lastDisplay >= TimeSpan.FromSeconds(1))
         {
-            _lastDisplay = now; if (_card.IsVisible) RefreshCard(); UpdateQuota(false);
+            _lastDisplay = monotonic;
+            TriggerCard(CardTrigger.Timer);
+            if (_card.IsVisible) RefreshCard();
+            UpdateQuota(false);
         }
     }
 
@@ -560,6 +656,12 @@ internal static class SelfTest
                         throw new InvalidOperationException("avoidable overlap");
                 }
             }
+            // Missing legacy JSON fields preserve the three independently configurable defaults.
+            var legacy=System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{}");
+            if(legacy?.CardTriggers!=new CardTriggerSettings())throw new InvalidOperationException("legacy card trigger defaults");
+            var changed=new AppSettings { CardTriggers=new CardTriggerSettings(false,true,true,30) };
+            if(System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(changed))?.CardTriggers!=changed.CardTriggers)
+                throw new InvalidOperationException("independent card trigger settings round trip");
             var privacy = new PrivacyOptions();
             if (privacy.Sessions || privacy.Online || privacy.Mouse || privacy.Screen) throw new InvalidOperationException("privacy defaults");
             var click = new ClickFilter();

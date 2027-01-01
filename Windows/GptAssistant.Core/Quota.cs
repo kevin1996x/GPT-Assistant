@@ -117,14 +117,15 @@ public sealed class QuotaScheduler
     private static readonly int[] Backoff=[3,15,60,300,900];
     private readonly object sync=new();
     private DateTimeOffset retryAt=DateTimeOffset.MinValue,started=DateTimeOffset.MinValue;
-    private bool busy;
+    private bool busy, pendingRefresh, requestedRefresh;
     private int failures;
     public bool Busy {get{lock(sync)return busy;}}
     public int Failures {get{lock(sync)return failures;}}
-    public QuotaDecision Decide(QuotaSnapshot? snapshot,DateTimeOffset now,bool manual=false)
+    public QuotaDecision Decide(QuotaSnapshot? snapshot,DateTimeOffset now,bool manual=false,bool automatic=false)
     {
         lock(sync)
         {
+            if(automatic)pendingRefresh=true;
             if(busy)return new(QuotaAction.Idle);
             // Cached local history is not an authenticated response.
             if(snapshot?.Live!=true)snapshot=null;
@@ -133,13 +134,25 @@ public sealed class QuotaScheduler
             bool missing=limits?.NeedsUpdate(now)??true;
             bool aged=manual&&(snapshot is null||now-snapshot.Timestamp>=TimeSpan.FromSeconds(60));
             bool newBoundary=new[]{limits?.Primary?.ResetsAt,limits?.Secondary?.ResetsAt}.Any(t=>t>started&&t<=now);
-            if(missing||aged)
+            // Requests received while a query is in flight become ONE pending
+            // refresh, since the query may have sampled before task completion.
+            // Wait for both the minimum interval and failure backoff. A valid
+            // cached response must not silently discard a failed event refresh.
+            var refreshAt=started+TimeSpan.FromSeconds(60);
+            if(retryAt>refreshAt)refreshAt=retryAt;
+            bool refreshDue=pendingRefresh && now>=refreshAt;
+            if(missing||aged||pendingRefresh)
             {
-                if(newBoundary||now>=retryAt||(manual&&now-started>=TimeSpan.FromSeconds(15)))
-                {started=now;busy=true;return new(QuotaAction.Query);}
-                if(missing&&(wake is null||retryAt<wake))wake=retryAt;
+                if(newBoundary || (missing && now>=retryAt) ||
+                   (aged && now>=retryAt) || refreshDue)
+                {
+                    started=now;busy=true;
+                    requestedRefresh=pendingRefresh;pendingRefresh=false;
+                    return new(QuotaAction.Query);
+                }
+                if((missing||aged)&&(wake is null||retryAt<wake))wake=retryAt;
+                if(pendingRefresh&&(wake is null||refreshAt<wake))wake=refreshAt;
             }
-            else {failures=0;retryAt=DateTimeOffset.MinValue;}
             return wake is DateTimeOffset when ? new(QuotaAction.Wake,when):new(QuotaAction.Idle);
         }
     }
@@ -149,10 +162,11 @@ public sealed class QuotaScheduler
         {
             if(!busy)return;
             busy=false;
-            if(success){failures=0;retryAt=DateTimeOffset.MinValue;return;}
+            if(success){failures=0;retryAt=DateTimeOffset.MinValue;requestedRefresh=false;return;}
+            pendingRefresh|=requestedRefresh;requestedRefresh=false;
             retryAt=now+TimeSpan.FromSeconds(Backoff[Math.Min(failures,Backoff.Length-1)]);
             failures=Math.Min(failures+1,Backoff.Length);
         }
     }
-    public void Reset(){lock(sync){busy=false;failures=0;retryAt=started=DateTimeOffset.MinValue;}}
+    public void Reset(){lock(sync){busy=pendingRefresh=requestedRefresh=false;failures=0;retryAt=started=DateTimeOffset.MinValue;}}
 }

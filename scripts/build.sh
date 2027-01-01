@@ -47,8 +47,8 @@ cat > "$stage/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>$bundleid</string>
 <key>CFBundleExecutable</key><string>RemielleUsage</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>24</string>
+<key>CFBundleShortVersionString</key><string>1.1.0</string>
+<key>CFBundleVersion</key><string>25</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>GPTAssistantDemo</key>$(if [[ "$mode" == demo ]]; then echo '<true/>'; else echo '<false/>'; fi)

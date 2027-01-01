@@ -28,14 +28,14 @@ English · [简体中文](README.md)
 
 - Independent five-hour and weekly quota bars, local reset times, countdowns, retry/backoff and themes.
 - Local task animation and profile selection for four character layouts; click, drag and long-press handling.
-- Five-second quota cards, notification avoidance and compact layout.
+- Configurable quota-card triggers: task completion, pet click, and a timer, independently enabled; five-second display and notification avoidance.
 - Optional read-only quota query using a verified, installed Codex CLI.
 - Four separately opt-in privacy controls, off by default.
 
 ## Platform support
 
-- **macOS 15+ (Apple silicon):** native Codex v2 pets and an AppKit companion; offline regressions on Apple silicon macOS 27.3.1. Intel Macs have not been verified; no Intel Mac installer is provided.
-- **Windows 10/11 x64:** native WPF floating companion; launch, quota, task events and card display verified on a real x64 device with Microsoft Store Codex.
+- **macOS 15+ (Apple silicon):** native Codex v2 pets and an AppKit companion; 1.0.0 offline regressions on Apple silicon macOS 27.3.1. Intel Macs have not been verified; no Intel Mac installer is provided.
+- **Windows 10/11 x64:** native WPF floating companion; 1.0.0 launch, quota, task events and card display verified on a real x64 device with Microsoft Store Codex.
 - **Windows 10/11 ARM64:** Windows ARM64 CI build, core tests, offline UI and packaging passed; a physical device has not been tested. The source and CI are retained, but no prebuilt ARM64 package is included in this release.
 
 The independent Windows pet does not require native pet loading. Optional native-pet calibration depends on the host version, DPI and permissions. Not an official OpenAI product.
@@ -44,8 +44,8 @@ The independent Windows pet does not require native pet loading. Optional native
 
 From [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest):
 
-- `GPT-Assistant-1.0.0-macOS-arm64.zip`: Mac companion and four matching atlases.
-- `GPT-Assistant-1.0.0-win-x64.zip`: Windows x64 companion (Intel / AMD).
+- `GPT-Assistant-1.1.0-macOS-arm64.zip`: Mac companion and four matching atlases.
+- `GPT-Assistant-1.1.0-win-x64.zip`: Windows x64 companion (Intel / AMD).
 - `remielle-codex-v2.zip`, `xiaobai-a.zip`, `xiaobai-b.zip`, `xiaobai-c.zip`: native Codex v2 pet resources. See [pets](pets/).
 - `SHA256SUMS.txt`: verify each archive.
 
@@ -73,6 +73,18 @@ The application is ad-hoc signed, not Apple notarized. Verify the release checks
 4. Optional native-pet calibration depends on client support; the standalone pet and tray remain available as a fallback.
 
 The Windows application is not Authenticode-signed. Verify release provenance and SHA-256; never disable SmartScreen, UAC or antivirus. See the [Windows guide](Windows/README.md).
+
+## Quota-card triggers
+
+Right-click a quota card (or the Windows tray icon) and open the card display options.
+
+| Trigger | Default | Behavior |
+| --- | --- | --- |
+| Task completion | On | Shows after a local task completes, if local session access is granted |
+| Pet click | On | Shows on a matched pet click; native pets require mouse permission |
+| Timer | Off | Shows every 5 / 10 / 15 / 30 / 60 minutes or a custom 1–1440 minutes; the default interval is 15 minutes |
+
+All three settings are independent. Completion and timer may both be enabled. Even with all disabled, the explicit Mac `show-card.command` and Windows tray commands still open the card. Automatic bursts are coalesced and missed sleep intervals are not replayed. Completion refreshes authorized quota independently of display settings: online requests are coalesced and throttled to about 60 seconds, with retry backoff; no online request occurs without consent.
 
 ## Build and test
 

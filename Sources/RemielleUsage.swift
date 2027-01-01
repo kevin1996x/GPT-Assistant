@@ -428,6 +428,7 @@ final class Card:NSView {
     var profileChanged:((PetProfile)->Void)?
     var profile:PetProfile {PetProfile.read(preferences)}
     var motionChanged:(()->Void)?
+    var presentationChanged:(()->Void)?
     var privacyChanged:((PrivacyFeature,Bool)->Void)?
     var menuTracking:((Bool)->Void)?
     var preferences:UserDefaults = .standard
@@ -475,6 +476,26 @@ final class Card:NSView {
             item.state=feature.allowed(preferences) ? .on:.off
         }
         menu.addItem(withTitle:privacy.title,action:nil,keyEquivalent:"").submenu=privacy
+        let display=NSMenu(title:"用量卡弹出方式")
+        display.autoenablesItems=false
+        let settings=CardPresentationSettings.read(preferences)
+        for (key,label,enabled) in [
+            ("completion","任务完成时",settings.completion),
+            ("click","点击桌宠时",settings.click),
+            ("periodic","按时间间隔",settings.periodic)] {
+            let item=display.addItem(withTitle:label,action:#selector(togglePresentation(_:)),keyEquivalent:"")
+            item.target=self;item.representedObject=key;item.state=enabled ? .on:.off
+        }
+        let intervals=NSMenu(title:"定时间隔")
+        intervals.autoenablesItems=false
+        for minutes in CardPresentationSettings.presets {
+            let item=intervals.addItem(withTitle:"\(minutes) 分钟",action:#selector(selectInterval(_:)),keyEquivalent:"")
+            item.target=self;item.representedObject=minutes;item.state=settings.intervalMinutes==minutes ? .on:.off
+        }
+        let custom=intervals.addItem(withTitle:"自定义（\(settings.intervalMinutes) 分钟）…",action:#selector(customInterval),keyEquivalent:"")
+        custom.target=self;custom.state=CardPresentationSettings.presets.contains(settings.intervalMinutes) ? .off:.on
+        display.addItem(withTitle:intervals.title,action:nil,keyEquivalent:"").submenu=intervals
+        menu.addItem(withTitle:display.title,action:nil,keyEquivalent:"").submenu=display
         let toggle=menu.addItem(withTitle:"任务动作联动",action:#selector(toggleMotion(_:)),keyEquivalent:"")
         toggle.target=self
         toggle.state=preferences.bool(forKey:MotionPanel.disabledKey) ? .off:.on
@@ -497,6 +518,40 @@ final class Card:NSView {
         }
         preferences.set(enabling,forKey:feature.rawValue)
         privacyChanged?(feature,enabling)
+    }
+    @objc private func togglePresentation(_ sender:NSMenuItem){
+        guard let key=sender.representedObject as? String else{return}
+        var settings=CardPresentationSettings.read(preferences)
+        switch key {
+        case "completion":settings.completion.toggle()
+        case "click":settings.click.toggle()
+        case "periodic":settings.periodic.toggle()
+        default:return
+        }
+        settings.save(preferences);presentationChanged?()
+    }
+    private func setInterval(_ minutes:Int){
+        guard CardPresentationSettings.customRange.contains(minutes) else{return}
+        var settings=CardPresentationSettings.read(preferences)
+        settings.intervalMinutes=minutes;settings.save(preferences);presentationChanged?()
+    }
+    @objc private func selectInterval(_ sender:NSMenuItem){
+        guard let minutes=sender.representedObject as? Int else{return}
+        setInterval(minutes)
+    }
+    @objc private func customInterval(){
+        let alert=NSAlert();alert.messageText="自定义定时间隔"
+        alert.informativeText="请输入 1–1440 分钟。修改间隔不会自动开启定时弹卡。"
+        let field=NSTextField(frame:NSRect(x:0,y:0,width:150,height:24))
+        field.stringValue=String(CardPresentationSettings.read(preferences).intervalMinutes)
+        alert.accessoryView=field
+        alert.addButton(withTitle:"保存");alert.addButton(withTitle:"取消")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        guard let minutes=Int(field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)),
+              CardPresentationSettings.customRange.contains(minutes) else{
+            let error=NSAlert();error.messageText="请输入 1–1440 之间的整数";error.runModal();return
+        }
+        setInterval(minutes)
     }
     @objc private func toggleMotion(_ sender:NSMenuItem){
         preferences.set(sender.state == .on,forKey:MotionPanel.disabledKey)
@@ -644,6 +699,9 @@ final class Agent:NSObject,NSApplicationDelegate {
     var observer:Observer?
     var snapshot:Sample?
     private var quotaTimer:Timer?
+    private var presentation=CardPresentationPolicy()
+    private var periodicTimer:Timer?
+    private var sleeping=false
     private var schedule=QuotaSchedule()
     private var testFetch:((@escaping(Limits?)->Void)->Void)?
     private var syncAllowed:Bool {previewTest ? testFetch != nil : (PrivacyFeature.online.allowed(.standard) && !arguments.contains("--check-host"))}
@@ -656,12 +714,55 @@ final class Agent:NSObject,NSApplicationDelegate {
         let combined=previewTest ? limits.preservingValid(from:snapshot?.quota,at:Date().timeIntervalSince1970):limits
         snapshot=Sample(stamp:value.stamp,quota:combined,id:value.id,finished:value.finished,live:value.live)
     }
+    @objc private func prepareForSleep(_ notification:Notification){
+        sleeping=true;presentation.suspend()
+        periodicTimer?.invalidate();periodicTimer=nil
+        cancelQuota()
+    }
     @objc private func refreshAfterWake(_ notification:Notification){
+        sleeping=false
+        presentation.resume(at:Date().timeIntervalSince1970)
+        armPeriodicTimer()
         refreshQuota()
         scheduleQuota()
     }
-    private func scheduleQuota(manual:Bool=false){
-        guard syncAllowed else{return}
+    private func configurePresentation(){
+        guard !previewTest,!arguments.contains("--check-host") else{return}
+        presentation.configure(CardPresentationSettings.read(.standard),at:Date().timeIntervalSince1970)
+        armPeriodicTimer()
+    }
+    private func armPeriodicTimer(){
+        periodicTimer?.invalidate();periodicTimer=nil
+        guard !sleeping,!previewTest,!arguments.contains("--check-host"),let next=presentation.nextPeriodic else{return}
+        let timer=Timer(fire:Date(timeIntervalSince1970:next),interval:0,repeats:false){[weak self] _ in
+            guard let self=self,!self.sleeping else{return}
+            if self.presentation.periodicDue(at:Date().timeIntervalSince1970) {self.handleCardTrigger(.periodic)}
+            self.armPeriodicTimer()
+        }
+        periodicTimer=timer;RunLoop.main.add(timer,forMode:.common)
+    }
+    private func handleCardTrigger(_ trigger:CardPresentationTrigger){
+        // Fixture mode can exercise this path only with an explicit mock fetch.
+        guard !sleeping,(!previewTest && !demoBundle) || (previewTest && testFetch != nil) else{return}
+        // Completion and timer refresh quota even if the card is hidden, disabled
+        // or its menu is being used. Both local and online privacy gates remain.
+        if trigger == .periodic {refreshQuota()}
+        if trigger == .completion || trigger == .periodic {scheduleQuota(eventRefresh:true)}
+        let shouldShow=presentation.shouldPresent(trigger,at:Date().timeIntervalSince1970,cardOpen:panel != nil,menuOpen:menuOpen)
+        if shouldShow {
+            presentCard(refresh:trigger == .click || trigger == .explicit)
+        } else if trigger == .explicit && !menuOpen && panel?.isVisible==true {
+            // An explicit menu/command invocation remains useful when a card is
+            // already visible, without replacing its window or closing a menu.
+            panel?.orderFrontRegardless();restartExpiry();refreshQuota();scheduleQuota(manual:true)
+        }
+    }
+    private func scheduleQuota(manual:Bool=false,eventRefresh:Bool=false){
+        guard syncAllowed,!sleeping else{
+            (panel?.contentView as? Card)?.replaceQuota(snapshot,delayed:schedule.failures>0)
+            return
+        }
+        if eventRefresh {schedule.requestRefresh()}
         quotaTimer?.invalidate();quotaTimer=nil
         let now=Date().timeIntervalSince1970
         let action=schedule.decide(previewTest || snapshot?.live==true ? snapshot:nil,at:now,manual:manual)
@@ -748,12 +849,11 @@ final class Agent:NSObject,NSApplicationDelegate {
     var watching=false
     var previewTest=false
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
-        if installed && !previewTest && !demoBundle && panel == nil {presentCard()}
+        if installed && !previewTest && !demoBundle {handleCardTrigger(.explicit)}
         return false
     }
     @objc private func requestCard(_ notification:Notification) {
-        guard panel == nil else{return}
-        presentCard(refresh:false)
+        handleCardTrigger(.explicit)
     }
     private func startSessions(){
         guard observer==nil,PrivacyFeature.sessions.allowed(.standard),!previewTest else{return}
@@ -767,7 +867,7 @@ final class Agent:NSObject,NSApplicationDelegate {
             guard let self=self,codexIsRunning() else{return}
             if sample.quota != nil {self.accept(sample)}
             else if sample.quota==nil {self.refreshQuota()}
-            self.presentCard(refresh:false)
+            self.handleCardTrigger(.completion)
         }
         watching=observer?.begin() ?? false
         if !watching {observer=nil}
@@ -785,6 +885,7 @@ final class Agent:NSObject,NSApplicationDelegate {
             print("请先按使用说明安装共用助手。");app.terminate(nil);return
         }
         if !codexIsRunning() {print("host inactive");app.terminate(nil);return}
+        configurePresentation()
         if PrivacyFeature.sessions.allowed(.standard),!arguments.contains("--check-host"),let key=MotionPanel.hostKey() {
             motion=MotionPanel(key);motion?.refresh()
         }
@@ -795,6 +896,7 @@ final class Agent:NSObject,NSApplicationDelegate {
         checkPermission()
         refreshQuota()
         scheduleQuota()
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(prepareForSleep(_:)),name:NSWorkspace.willSleepNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(refreshAfterWake(_:)),name:NSWorkspace.didWakeNotification,object:nil)
         if PrivacyFeature.mouse.allowed(.standard) && !arguments.contains("--check-host") {monitorClicks()}
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(quitCheck(_:)),name:NSWorkspace.didTerminateApplicationNotification,object:nil)
@@ -854,10 +956,11 @@ final class Agent:NSObject,NSApplicationDelegate {
             } else if e.type == .leftMouseUp {
                 self.motion?.drag(false)
             }
-            if show {self.presentCard()}
+            if show {self.handleCardTrigger(.click)}
         }
     }
     func applicationWillTerminate(_ notification:Notification){
+        periodicTimer?.invalidate();periodicTimer=nil
         cancelQuota();observer?.stop()
         probe.stop()
         if let monitor=mouseMonitor {NSEvent.removeMonitor(monitor)}
@@ -901,6 +1004,7 @@ final class Agent:NSObject,NSApplicationDelegate {
         }
         card.privacyChanged={ [weak self] feature,enabled in self?.applyPrivacy(feature,enabled:enabled) }
         card.motionChanged={ [weak self] in self?.motion?.refresh() }
+        card.presentationChanged={ [weak self] in self?.configurePresentation() }
         card.dismiss={ [weak self] in self?.hide() }
         card.menuTracking={ [weak self,weak window] open in
             guard let self=self,let window=window,self.panel === window else{return}
@@ -1144,6 +1248,39 @@ final class Agent:NSObject,NSApplicationDelegate {
             precondition(prefs.bool(forKey:MotionPanel.disabledKey)==expected)
         }
         print("PASS motion toggle")
+        // Use the isolated preferences from this fixture, never the real
+        // installed helper settings or a real account.
+        func displayMenu()->NSMenu {
+            test.appearanceMenu().items.first{$0.title=="用量卡弹出方式"}!.submenu!
+        }
+        precondition(displayMenu().items[0].state == .on && displayMenu().items[1].state == .on && displayMenu().items[2].state == .off)
+        displayMenu().performActionForItem(at:0)
+        displayMenu().performActionForItem(at:2)
+        precondition(!CardPresentationSettings.read(prefs).completion && CardPresentationSettings.read(prefs).periodic)
+        let choices=displayMenu().items[3].submenu!
+        choices.performActionForItem(at:3)
+        precondition(CardPresentationSettings.read(prefs).intervalMinutes==30)
+        displayMenu().performActionForItem(at:0)
+        precondition(CardPresentationSettings.read(prefs).completion && CardPresentationSettings.read(prefs).periodic)
+        displayMenu().performActionForItem(at:2)
+        CardPresentationSettings().save(prefs)
+        precondition(CardPresentationSettings.read(prefs)==CardPresentationSettings())
+        print("PASS independent card display menu toggles and interval selection")
+        // Real trigger routing, simulated quota response, no window and no CLI.
+        var hiddenSettings=CardPresentationSettings();hiddenSettings.completion=false
+        presentation.configure(hiddenSettings,at:now)
+        var hiddenRequests=0
+        let known=Limits(limit_id:"codex",plan_type:"plus",
+            primary:WindowQuota(used_percent:2,window_minutes:300,resets_at:now+18000),
+            secondary:WindowQuota(used_percent:1,window_minutes:10080,resets_at:now+604800))
+        snapshot=Sample(stamp:now,quota:known,id:"fixture",finished:0,live:true)
+        testFetch={finish in hiddenRequests+=1;finish(known)}
+        handleCardTrigger(.completion)
+        precondition(hiddenRequests==1 && panel==nil && snapshot?.live==true)
+        cancelQuota();testFetch=nil;snapshot=nil
+        presentation=CardPresentationPolicy()
+        precondition(!schedule.busy && quotaTimer==nil && testFetch==nil && snapshot==nil)
+        print("PASS disabled task-completion popup still refreshes authorized mock quota")
         let light=NSAppearance(named:.aqua)!, dark=NSAppearance(named:.darkAqua)!
         precondition(test.mode == .system && BubblePainter.lumen?.isValid==true)
         test.appearance=light;precondition(test.style == .blossom)

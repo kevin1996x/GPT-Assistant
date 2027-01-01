@@ -69,7 +69,7 @@ internal static class QuotaTransport
                 await running.StandardInput.BaseStream.WriteAsync(bytes.AsMemory(), ct);
                 await running.StandardInput.BaseStream.FlushAsync(ct);
             }
-            await Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"gpt_assistant\",\"title\":\"GPT Assistant\",\"version\":\"1.0.0\"}}}");
+            await Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"gpt_assistant\",\"title\":\"GPT Assistant\",\"version\":\"1.1.0\"}}}");
             var buffer = new byte[4096];
             using var line = new MemoryStream();
             int readTotal = 0;
@@ -131,7 +131,8 @@ internal sealed class SessionPump : IDisposable
     private readonly DateTimeOffset _enabledAt = DateTimeOffset.Now;
     private readonly Action<QuotaSnapshot?, SessionUpdate?> _result;
     private readonly Task _worker;
-    private int _stopped;
+    private int _stopped, _refreshRequested;
+    private long _lastRefresh = -60000;
 
     public SessionPump(string root, Action<QuotaSnapshot?, SessionUpdate?> result)
     {
@@ -152,17 +153,33 @@ internal sealed class SessionPump : IDisposable
         if (_pending.TryAdd(path, 0)) { try { _ready.Release(); } catch (ObjectDisposedException) { } }
     }
 
+    public void RequestRefresh()
+    {
+        if(Volatile.Read(ref _stopped)!=0 || Environment.TickCount64-Interlocked.Read(ref _lastRefresh)<60000) return;
+        if(Interlocked.Exchange(ref _refreshRequested,1)==0)
+            try { _ready.Release(); } catch(ObjectDisposedException) { }
+    }
+
+    private void RefreshHistory(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        Interlocked.Exchange(ref _lastRefresh,Environment.TickCount64);
+        var recent=_reader.RecentQuota(DateTimeOffset.Now);
+        if(!ct.IsCancellationRequested)_result(recent,null);
+    }
+
     private async Task WorkAsync()
     {
         var ct = _stop.Token;
         try
         {
             ct.ThrowIfCancellationRequested();
-            var recent = _reader.RecentQuota(DateTimeOffset.Now);
-            if (!ct.IsCancellationRequested) _result(recent, null);
+            RefreshHistory(ct);
             while (true)
             {
                 await _ready.WaitAsync(ct);
+                if(Interlocked.Exchange(ref _refreshRequested,0)!=0 &&
+                    Environment.TickCount64-Interlocked.Read(ref _lastRefresh)>=60000) RefreshHistory(ct);
                 foreach (var p in _pending.Keys)
                 {
                     ct.ThrowIfCancellationRequested();

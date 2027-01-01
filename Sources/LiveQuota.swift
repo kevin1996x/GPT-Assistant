@@ -111,7 +111,7 @@ enum CodexQuota {
         _=fcntl(writer.fileDescriptor,F_SETNOSIGPIPE,1)
         func send(_ text:String)throws {try writer.write(contentsOf:Data((text+"\n").utf8))}
         do {
-            try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remielle_usage","title":"RemielleUsage","version":"1.0.0"}}}"#)
+            try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remielle_usage","title":"RemielleUsage","version":"1.1.0"}}}"#)
             var data=Data(),initialized=false,total=0
             var fd=pollfd(fd:reader.fileDescriptor,events:Int16(POLLIN),revents:0)
             let deadline=ProcessInfo.processInfo.systemUptime+8
@@ -148,6 +148,13 @@ struct QuotaSchedule {
     private(set) var failures=0
     private var retryAt=0.0
     private var started = -Double.infinity
+    private var pendingRefresh=false
+    private var activeRefresh=false
+    private static let eventInterval:Double=60
+    // Requests from task completions / periodic display are independent of
+    // quota window validity. An in-flight query may have already sampled;
+    // coalesce concurrent events into one throttled follow-up, never overlap.
+    mutating func requestRefresh(){pendingRefresh=true}
     mutating func decide(_ sample:Sample?,at now:Double,manual:Bool=false)->Action {
         if busy {return .idle}
         let q=sample?.quota
@@ -155,21 +162,29 @@ struct QuotaSchedule {
         let missing=q?.needsUpdate(at:now) ?? true
         let aged=manual && now-(sample?.stamp ?? 0)>=60
         let newBoundary=[q?.primary?.resets_at,q?.secondary?.resets_at].compactMap{$0}.contains{$0>started && $0<=now}
-        if missing || aged {
-            if newBoundary || now>=retryAt || (manual && now-started>=15) {
-                started=now;busy=true
-                return .query
-            }
+        let eventDeadline=max(retryAt,started+Self.eventInterval)
+        let ordinaryDue=missing || aged
+        let ordinaryReady=ordinaryDue && (newBoundary || now>=retryAt || (manual && now-started>=15))
+        if ordinaryReady || (pendingRefresh && now>=eventDeadline) {
+            started=now;busy=true;activeRefresh=pendingRefresh;pendingRefresh=false
+            return .query
+        }
+        if ordinaryDue || pendingRefresh {
             if missing {wake=min(wake ?? .infinity,retryAt)}
+            if pendingRefresh {wake=min(wake ?? .infinity,eventDeadline)}
         } else {failures=0;retryAt=0}
         if let t=wake {return .wake(t)}
         return .idle
     }
     mutating func finish(success:Bool,at now:Double) {
+        guard busy else{return}
         busy=false
+        let retryEvent=activeRefresh && !success
+        activeRefresh=false
         if success {failures=0;retryAt=0;return}
+        if retryEvent {pendingRefresh=true}
         let delays:[Double]=[3,15,60,300,900]
         retryAt=now+delays[min(failures,delays.count-1)]
-        failures+=1
+        failures=min(failures+1,delays.count)
     }
 }

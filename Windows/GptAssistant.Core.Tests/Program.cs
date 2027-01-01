@@ -69,6 +69,57 @@ internal static class Program
         Console.WriteLine("PASS quota windows / RPC bounds / source authority / independent reset and backoff");
     }
 
+    private static void CardTriggers()
+    {
+        var defaults = new CardTriggerSettings();
+        Check(defaults.Completion && defaults.PetClick && !defaults.Timed && defaults.IntervalMinutes == 15, "card trigger defaults");
+        Check(JsonSerializer.Deserialize<CardTriggerSettings>("{}") == defaults, "missing settings migrate to defaults");
+        var disabled = new CardTriggerSettings(false,false,false,15);
+        Check(JsonSerializer.Deserialize<CardTriggerSettings>(JsonSerializer.Serialize(disabled)) == disabled, "settings persist independently");
+        Check((defaults with { IntervalMinutes = 0 }).Normalize().IntervalMinutes == 15 &&
+              (defaults with { IntervalMinutes = 1441 }).Normalize().IntervalMinutes == 15, "invalid interval defaults");
+        Check((defaults with { IntervalMinutes = 1 }).Normalize().IntervalMinutes == 1 &&
+              (defaults with { IntervalMinutes = 1440 }).Normalize().IntervalMinutes == 1440, "custom interval bounds");
+        var p = new CardTriggerPolicy(disabled, TimeSpan.Zero);
+        Check(p.Handle(CardTrigger.Completion, TimeSpan.FromSeconds(1), false) == new CardDecision(false,true), "completion refresh independent of display");
+        Check(p.Handle(CardTrigger.PetClick, TimeSpan.FromSeconds(2), false) == default, "pet click disabled");
+        Check(p.Handle(CardTrigger.Explicit, TimeSpan.FromSeconds(3), true) == new CardDecision(true,true), "explicit menu always works");
+        Check(p.Handle(CardTrigger.Timer, TimeSpan.FromHours(1), false) == default, "timer disabled");
+        var both = defaults with { Timed = true, IntervalMinutes = 5 };
+        p = new CardTriggerPolicy(both, TimeSpan.Zero);
+        Check(p.Handle(CardTrigger.Timer, TimeSpan.FromMinutes(4), false) == default, "timer never early");
+        Check(p.Handle(CardTrigger.Completion, TimeSpan.FromMinutes(5), false) == new CardDecision(true,true), "completion enabled");
+        Check(p.Handle(CardTrigger.Timer, TimeSpan.FromMinutes(5), false) == new CardDecision(false,true), "simultaneous triggers merge display");
+        Check(p.Handle(CardTrigger.Completion, TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(5)), false) == new CardDecision(false,true), "completion burst suppressed");
+        Check(p.Handle(CardTrigger.PetClick, TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(6)), false) == new CardDecision(true,true), "pet click independent of automatic display cooldown");
+        Check(p.Handle(CardTrigger.Completion, TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(16)), false) == new CardDecision(true,true), "automatic cooldown exactly ten seconds");
+        Check(p.Handle(CardTrigger.Timer, TimeSpan.FromMinutes(10), true) == new CardDecision(false,true), "open context menu blocks timed display");
+        Check(p.Handle(CardTrigger.Completion, TimeSpan.FromMinutes(10), true) == new CardDecision(false,true), "open menu blocks completion display");
+        Check(p.Handle(CardTrigger.Timer, TimeSpan.FromHours(4), false) == new CardDecision(false,true), "sleep recovery refreshes but does not replay missed displays");
+        Check(p.Handle(CardTrigger.Timer, TimeSpan.FromHours(4), false) == default, "no timer catchup storm");
+        p.Configure(both with { IntervalMinutes=10 }, TimeSpan.FromHours(4));
+        Check(p.Handle(CardTrigger.Timer, TimeSpan.FromHours(4).Add(TimeSpan.FromMinutes(5)), false) == default, "interval change restarts timer");
+        p.Configure(both with { IntervalMinutes=10, PetClick=false }, TimeSpan.FromHours(4).Add(TimeSpan.FromMinutes(9)));
+        Check(p.Handle(CardTrigger.Timer, TimeSpan.FromHours(4).Add(TimeSpan.FromMinutes(10)), false) == new CardDecision(true,true), "unrelated toggle preserves timer");
+        var now=Time(2_000_000_000);
+        var q=new QuotaScheduler();
+        var snap=new QuotaSnapshot(now,Q(now,600,1200),true);
+        Check(q.Decide(snap,now.AddSeconds(1),automatic:true).Action==QuotaAction.Query,"automatic refresh independent of snapshot age");
+        Check(q.Decide(snap,now.AddSeconds(2),automatic:true).Action==QuotaAction.Idle,"concurrent refresh merged");
+        q.Finish(true,now.AddSeconds(3));
+        Check(q.Decide(snap,now.AddSeconds(4)).Action!=QuotaAction.Query,"automatic refresh throttled");
+        Check(q.Decide(snap,now.AddSeconds(60)).Action!=QuotaAction.Query,"no pre-throttle background refresh");
+        Check(q.Decide(snap,now.AddSeconds(61)).Action==QuotaAction.Query,"completion during query leaves one pending refresh after throttle");
+        q.Finish(false,now.AddSeconds(62));
+        Check(q.Decide(snap,now.AddSeconds(63),automatic:true).Action!=QuotaAction.Query,"event respects failure backoff");
+        Check(q.Decide(snap,now.AddSeconds(66)).Action!=QuotaAction.Query,"event retry also throttled");
+        Check(q.Decide(snap,now.AddSeconds(121)).Action==QuotaAction.Query,"event retry eventually due despite valid old snapshot");
+        q.Finish(true,now.AddSeconds(122));
+        q.Reset();
+        Check(!q.Busy && q.Failures==0,"revocation clears pending refresh");
+        Console.WriteLine("PASS independent persisted card triggers / cooldown / timer / menu / refresh coalescing and retry");
+    }
+
     private static void Privacy()
     {
         var options=new PrivacyOptions();
@@ -231,7 +282,7 @@ internal static class Program
     {
         string directory=Path.Combine(Path.GetTempPath(),"gptassistant-core-fixture-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        try{Quota();Privacy();Parser();Motion(directory,args);Files(directory);Console.WriteLine($"PASS {assertions} assertions");return 0;}
+        try{Quota();CardTriggers();Privacy();Parser();Motion(directory,args);Files(directory);Console.WriteLine($"PASS {assertions} assertions");return 0;}
         finally{Directory.Delete(directory,recursive:true);}
     }
 }

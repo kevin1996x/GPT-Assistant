@@ -1,7 +1,7 @@
 name: Windows release validation
 on:
   push:
-    branches: [windows-dev]
+    branches: [windows-dev, release-1.1-dev]
     paths:
       - 'Windows/**'
       - '.github/workflows/windows-ci.yml'

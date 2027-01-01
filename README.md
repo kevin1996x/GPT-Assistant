@@ -28,14 +28,14 @@
 
 - 两档额度卡片：5 小时及 7 天余量、倒计时、当地重置时刻、独立配色、重置预估和失败退避。
 - 本地任务联动：工作、检查、等待确认、完成、取消等状态；四角色样式可手动匹配，支持亮暗主题。
-- 点击桌宠弹卡、5 秒自动关闭、拖动/长按过滤、自动避让消息及紧凑布局。
+- 自选用量卡弹出方式：任务完成、点击桌宠、按时间间隔，可独立开启、同时选择。支持 5 秒自动关闭及自动避让。
 - 可选联网查询：通过本机官方签名 Codex CLI 的只读额度接口获取账户数据，不发起 AI 任务或消耗重置次数。
 - 四项隐私开关独立、默认关闭；开启前明确说明访问范围。
 
 ## 系统兼容性
 
-- **macOS 15+（Apple silicon）**：原生 Codex v2 桌宠与 AppKit 辅助程序，已在 Apple 芯片的 macOS 27.3.1 执行离线回归；Intel 芯片的 Mac 尚未验证，也不提供 Intel 安装包。
-- **Windows 10/11 x64**：原生 WPF 独立浮动助手，已在实际 Windows x64、Microsoft Store Codex 验证启动、额度查询、任务事件及卡片显示。
+- **macOS 15+（Apple silicon）**：原生 Codex v2 桌宠与 AppKit 辅助程序，1.0.0 已在 Apple 芯片的 macOS 27.3.1 执行离线回归；Intel 芯片的 Mac 尚未验证，也不提供 Intel 安装包。
+- **Windows 10/11 x64**：原生 WPF 独立浮动助手，1.0.0 已在实际 Windows x64、Microsoft Store Codex 验证启动、额度查询、任务事件及卡片显示。
 - **Windows 10/11 ARM64**：Windows ARM64 CI 编译、核心测试、离线界面和打包通过，尚未进行实体设备使用测试，保留源码与 CI，本版暂不提供 ARM64 预编译包。
 
 Windows 可独立显示助手，不依赖 Codex 原生宠物加载。可选的原生宠物校准受宿主版本、DPI 和权限影响，不承诺所有客户端版本均可用。本项目非 OpenAI 官方项目。
@@ -44,8 +44,8 @@ Windows 可独立显示助手，不依赖 Codex 原生宠物加载。可选的�
 
 前往 [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest)：
 
-- `GPT-Assistant-1.0.0-macOS-arm64.zip`：Mac 辅助程序及四角色图集。
-- `GPT-Assistant-1.0.0-win-x64.zip`：Windows x64 独立程序（Intel / AMD）。
+- `GPT-Assistant-1.1.0-macOS-arm64.zip`：Mac 辅助程序及四角色图集。
+- `GPT-Assistant-1.1.0-win-x64.zip`：Windows x64 独立程序（Intel / AMD）。
 - `remielle-codex-v2.zip`、`xiaobai-a.zip`、`xiaobai-b.zip`、`xiaobai-c.zip`：四款 Codex v2 原生桌宠资源。
 - `SHA256SUMS.txt`：下载完整性校验。
 
@@ -59,7 +59,7 @@ Windows 可独立显示助手，不依赖 Codex 原生宠物加载。可选的�
 
 ### 2. 安装辅助程序
 
-解压 `GPT-Assistant-1.0.0-macOS-arm64.zip`，首次安装在解压目录中双击 `install.command`；也可在终端进入解压目录执行：
+解压 `GPT-Assistant-1.1.0-macOS-arm64.zip`，首次安装在解压目录中双击 `install.command`；也可在终端进入解压目录执行：
 
 ```bash
 bash scripts/install.sh
@@ -76,7 +76,7 @@ bash scripts/show-card.command
 1. 双击 `show-card.command`（或执行上述命令）显示用量卡。
 2. 在卡片上右键，选择「匹配桌宠」，与 Codex 当前显示的角色保持一致。
 3. 在「隐私与功能授权」中按需启用本地会话、在线额度、左键点击和屏幕检测。四项默认关闭；如需消息自动避让，再单独授予系统屏幕录制权限。
-4. 点桌宠查看额度卡，任务结束自动弹卡；卡片显示约 5 秒后收起。右键选择明暗主题或任务联动，随时关闭敏感功能。
+4. 右键选择明暗主题、任务联动及「用量卡弹出方式」。卡片显示约 5 秒后收起；可随时关闭敏感功能。
 5. 暂停助手使用 `stop.command`，恢复使用 `resume.command`。切换角色时重新匹配即可。
 
 ### 从源码构建
@@ -93,11 +93,23 @@ bash scripts/install.sh
 ## Windows 安装与使用
 
 1. 下载 Windows x64 ZIP，完整解压至独立目录，双击 `GptAssistant.Windows.exe`。独立桌宠默认显示，也可从系统托盘操作；无需另装 .NET。
-2. 点击角色或托盘图标显示用量卡。右键选择角色、明暗主题、任务动画；可拖动独立桌宠，卡片约 5 秒收起。
+2. 点击角色或托盘图标显示用量卡。右键选择角色、明暗主题、任务动画和弹卡方式；可拖动独立桌宠，卡片约 5 秒收起。
 3. 在右键菜单中按需开启「本地会话日志」和「在线只读额度」。先执行一次本地 Codex 任务以生成会话目录；在线额度可自动识别并核验微软商店版官方 Codex CLI。四项隐私权限均默认关闭。
 4. 如需与原生桌宠联动，可选用窗口校准；若宿主不支持或未授权，仍可使用独立浮动助手和手动卡片。
 
 Windows 开发者签名（Authenticode）尚未配置；只从本仓库 Release 获取，并先核对 SHA-256。不要关闭 SmartScreen、UAC 或防护软件。详细步骤见 [Windows 使用指南](Windows/README.md)。
+
+## 用量卡弹出方式
+
+在用量卡右键菜单（Windows 也可通过托盘）选择「用量卡弹出方式」：
+
+| 选项 | 默认 | 效果 |
+| --- | --- | --- |
+| 任务完成时 | 开启 | 已授权本地会话监听时，检测到本地任务完成后自动显示 |
+| 点击桌宠时 | 开启 | 单击匹配的桌宠显示，原生桌宠需鼠标联动权限 |
+| 按时间间隔 | 关闭 | 按 5 / 10 / 15 / 30 / 60 分钟或自定义 1–1440 分钟显示，默认间隔 15 分钟 |
+
+三项可独立切换，任务完成和定时可以同时开启。关闭所有选项后，仍可用 Mac 的 `show-card.command` 或 Windows 托盘手动显示。短时间重复触发会合并，睡眠期间不补弹。任务完成时即使关闭弹卡，已授权的额度刷新仍会触发；联网刷新合并并以约 60 秒限频，失败按退避策略重试，未授权不会联网。
 
 ## 使用与隐私
 
