@@ -316,15 +316,21 @@ internal sealed class AppController : IDisposable
     {
         bool enabled = !_settings.Privacy.Online;
         if (enabled && !Confirm("仅通过你选择并经过 Windows 签名核验的官方 Codex CLI 执行 account/rateLimits/read 只读请求。需要联网，不直接读取令牌或发送 AI 任务。可随时关闭并终止请求。是否授权？")) return;
-        if (enabled && string.IsNullOrWhiteSpace(_settings.CodexCli) && !SelectCliPath()) return;
+        if (enabled && string.IsNullOrWhiteSpace(_settings.CodexCli) && !SelectCliPath(preferInstalled: true)) return;
         _settings = _settings with { Privacy = _settings.Privacy with { Online = enabled } };
         ResetOnline();
         Persist();
         if (enabled) UpdateQuota(true);
     }
 
-    private bool SelectCliPath()
+    private bool SelectCliPath(bool preferInstalled = false)
     {
+        if (preferInstalled && PublisherTrust.FindVerifiedStoreCli() is string installed &&
+            Confirm("已检测到 Microsoft Store 安装的官方 Codex，签名已验证。是否使用此 CLI 进行之前授权的只读额度查询？"))
+        {
+            _settings = _settings with { CodexCli = installed };
+            return true;
+        }
         var dialog = new Microsoft.Win32.OpenFileDialog
         { Title = "选择本机官方签名 Codex CLI（codex.exe）", Filter = "Codex CLI|codex.exe", CheckFileExists = true, Multiselect = false };
         if (dialog.ShowDialog() != true) return false;

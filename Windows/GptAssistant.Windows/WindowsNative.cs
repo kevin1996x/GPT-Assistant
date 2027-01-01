@@ -63,9 +63,14 @@ internal static class PublisherTrust
             var original = version.OriginalFilename?.Trim();
             if (cli)
             {
-                if (!string.Equals(original, "codex.exe", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(original, "codex", StringComparison.OrdinalIgnoreCase)) return null;
-                if (!new[] { "Codex", "OpenAI Codex", "Codex CLI", "OpenAI Codex CLI" }.Contains(product, StringComparer.OrdinalIgnoreCase)) return null;
+                bool versionIdentity = (string.Equals(original, "codex.exe", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(original, "codex", StringComparison.OrdinalIgnoreCase)) &&
+                    new[] { "Codex", "OpenAI Codex", "Codex CLI", "OpenAI Codex CLI" }.Contains(product, StringComparer.OrdinalIgnoreCase);
+                // The signed Store MSIX CLI can have no PE version resource at all.
+                // Require the authoritative, registered Store package's exact executable
+                // path in that case; the held file and publisher signature already passed.
+                if (!versionIdentity && !(string.IsNullOrEmpty(original) && string.IsNullOrEmpty(product) &&
+                    OfficialStoreCliPaths().Contains(path, StringComparer.OrdinalIgnoreCase))) return null;
             }
             else if (!new[] { "Codex", "OpenAI Codex", "ChatGPT", "OpenAI ChatGPT" }.Contains(product, StringComparer.OrdinalIgnoreCase)) return null;
             var result = handle;
@@ -74,6 +79,34 @@ internal static class PublisherTrust
         }
         catch { return null; }
         finally { handle?.Dispose(); }
+    }
+
+    private static string[] OfficialStoreCliPaths()
+    {
+        const string family = "OpenAI.Codex_2p2nqsd0c76g0";
+        try
+        {
+            var manager = new global::Windows.Management.Deployment.PackageManager();
+            return manager.FindPackagesForUser(string.Empty, family)
+                .Where(package => string.Equals(package.Id.FamilyName, family, StringComparison.Ordinal) &&
+                    string.Equals(package.Id.Name, "OpenAI.Codex", StringComparison.Ordinal) &&
+                    package.SignatureKind == global::Windows.ApplicationModel.PackageSignatureKind.Store &&
+                    package.Status.VerifyIsOK())
+                .Select(package => Path.GetFullPath(Path.Combine(package.InstalledLocation.Path, "app", "resources", "codex.exe")))
+                .ToArray();
+        }
+        catch { return Array.Empty<string>(); }
+    }
+
+    // Only offer a verified official Store install; never search PATH or launch it.
+    public static string? FindVerifiedStoreCli()
+    {
+        foreach (string candidate in OfficialStoreCliPaths())
+        {
+            using var verified = OpenVerified(candidate, cli: true);
+            if (verified is not null) return candidate;
+        }
+        return null;
     }
 
     private static bool VerifyAuthenticode(string path, SafeFileHandle file, bool allowNetwork)
