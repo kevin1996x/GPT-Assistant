@@ -13,6 +13,6 @@
 
 测试入口：`bash scripts/test.sh`，已在独立 demo bundle 运行并以退出码 0 完成。测试不读取真实 Codex 会话或账户、不安装或启动正式服务、不改变当前宠物。
 
-仍需实际设备验证：新授权的系统权限、已登录账号的实时额度 RPC、真实 Codex 客户端窗口匹配与缩放、launchd 安装/升级/卸载。未公证。素材来源和非商业约束另见 NOTICE.md，测试不构成版权法律意见。当前对外版本 0.9.0；构建号 23。Windows 尚未实机验收，统一 1.0.0 在 Windows 验收后发布。
+仍需实际设备验证：新授权的系统权限、已登录账号的实时额度 RPC、真实 Codex 客户端窗口匹配与缩放、launchd 安装/升级/卸载。未公证。素材来源和非商业约束另见 NOTICE.md，测试不构成版权法律意见。Mac 0.9.0 的历史内部构建号为 23，统一 1.0.0 构建 24。Windows x64 已完成实机核心验收，ARM64 通过 Windows CI；见 [独立 Windows 验收记录](../Windows/docs/VALIDATION.md)。
 
 This record is a focused review and regression check, not proof of complete security or all-device compatibility.

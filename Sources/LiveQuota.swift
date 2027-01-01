@@ -111,7 +111,7 @@ enum CodexQuota {
         _=fcntl(writer.fileDescriptor,F_SETNOSIGPIPE,1)
         func send(_ text:String)throws {try writer.write(contentsOf:Data((text+"\n").utf8))}
         do {
-            try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remielle_usage","title":"RemielleUsage","version":"1.16"}}}"#)
+            try send(#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"remielle_usage","title":"RemielleUsage","version":"1.0.0"}}}"#)
             var data=Data(),initialized=false,total=0
             var fd=pollfd(fd:reader.fileDescriptor,events:Int16(POLLIN),revents:0)
             let deadline=ProcessInfo.processInfo.systemUptime+8

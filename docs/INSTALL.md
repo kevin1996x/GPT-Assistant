@@ -1,6 +1,6 @@
 # 安装、升级与卸载
 
-首次实验请先运行仓库的离线演示和隐私检查。安装需匹配 Codex 桌面端的原生桌宠。当前 Release 含四款图集与 macOS ARM64 辅助程序。
+首次实验请先运行仓库的离线演示和隐私检查。安装需匹配 Codex 桌面端的原生桌宠。当前 Release 含四款图集、macOS ARM64 与 Windows x64 / ARM64 辅助程序。本页为 macOS 指南；Windows 见 [使用指南](../Windows/README.md)。
 
 - 从 Release 下载并解压后双击 install.command（或在解压目录执行 bash scripts/install.sh）；从源码构建时先运行 bash scripts/build.sh --assets assets/assistant。脚本在用户应用目录和 LaunchAgents 下创建固定路径，拒绝覆盖现有应用、启用或禁用的规则，失败则回滚新创建项。无需 sudo。
 - 执行 scripts/resume.command 后客户端运行期间助手可常驻。scripts/show-card.command 请求当前助手显示卡片；不要从 Downloads 直接运行实体助手以免双监听。

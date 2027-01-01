@@ -1,6 +1,6 @@
 # GPT Assistant
 
-一个独立的 macOS Codex 桌宠辅助工具：在桌宠旁查看额度、任务状态和动画联动。源码与角色素材分开管理；无需修改 Codex/ChatGPT 客户端。
+一个独立的 macOS / Windows Codex 桌宠辅助工具：在桌宠旁查看额度、任务状态和动画联动。源码与角色素材分开管理；无需修改 Codex/ChatGPT 客户端。
 
 简体中文 · [English](README.en.md)
 
@@ -34,25 +34,22 @@
 
 ## 系统兼容性
 
-| 平台 | GPT Assistant 辅助功能 | 原生桌宠 |
-| --- | --- | --- |
-| macOS 15+（Apple silicon） | 支持，当前版本 0.9.0 | 支持 Codex v2 格式 |
-| Windows | 开发中；当前 macOS 安装包不能运行于 Windows | 资源为 Codex v2 格式，需客户端支持，未在 Windows 实测 |
+- **macOS 15+（Apple silicon）**：原生 Codex v2 桌宠与 AppKit 辅助程序，已在 macOS 27.3.1 执行离线回归。
+- **Windows 10/11 x64**：原生 WPF 独立浮动助手，已在实际 Windows x64、Microsoft Store Codex 验证启动、额度查询、任务事件及卡片显示。
+- **Windows 10/11 ARM64**：Windows ARM64 CI 编译、核心测试、离线界面和打包通过，尚未进行实体设备使用测试。
 
-macOS 15+ 为构建目标，已在 macOS 27.3.1 开发环境验证。客户端窗口布局、CLI 位置与事件结构可能随版本变化。Windows 版通过实机验收后再发布统一的 1.0.0。非 OpenAI 官方项目。
+Windows 可独立显示助手，不依赖 Codex 原生宠物加载。可选的原生宠物校准受宿主版本、DPI 和权限影响，不承诺所有客户端版本均可用。本项目非 OpenAI 官方项目。
 
-## 下载与安装（macOS）
+## 下载
 
-从 [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest) 下载：
+前往 [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest)：
 
-| 附件 | 用途 |
-| --- | --- |
-| `GPT-Assistant-0.9.0-macOS-arm64.zip` | 四角色共用助手，含最新联动图集、安装/开启/停用脚本 |
-| `remielle-codex-v2.zip` | 小蕾米原生桌宠 |
-| `xiaobai-a.zip` | 小白 A · 轻盈立绘 |
-| `xiaobai-b.zip` | 小白 B · 浅雾紫站姿 |
-| `xiaobai-c.zip` | 小白 C · 托腮坐姿 |
-| `SHA256SUMS.txt` | 以上附件的 SHA-256 校验值 |
+- `GPT-Assistant-1.0.0-macOS-arm64.zip`：Mac 辅助程序及四角色图集。
+- `GPT-Assistant-1.0.0-win-x64.zip` / `GPT-Assistant-1.0.0-win-arm64.zip`：Windows 独立程序，按系统架构选择。
+- `remielle-codex-v2.zip`、`xiaobai-a.zip`、`xiaobai-b.zip`、`xiaobai-c.zip`：四款 Codex v2 原生桌宠资源。
+- `SHA256SUMS.txt`：下载完整性校验。
+
+## macOS 安装与使用
 
 ### 1. 安装原生桌宠
 
@@ -62,7 +59,7 @@ macOS 15+ 为构建目标，已在 macOS 27.3.1 开发环境验证。客户端�
 
 ### 2. 安装辅助程序
 
-解压 `GPT-Assistant-0.9.0-macOS-arm64.zip`，首次安装在解压目录中双击 `install.command`；也可在终端进入解压目录执行：
+解压 `GPT-Assistant-1.0.0-macOS-arm64.zip`，首次安装在解压目录中双击 `install.command`；也可在终端进入解压目录执行：
 
 ```bash
 bash scripts/install.sh
@@ -93,6 +90,15 @@ bash scripts/install.sh
 
 默认 `bash scripts/build.sh` 仍构建独立几何测试版，仅允许运行离线 `--test`。完整联动版使用 [图集目录](assets/assistant/) 或按 [资产格式](docs/ASSETS.md) 自行提供资源。
 
+## Windows 安装与使用
+
+1. 按系统架构下载 ZIP，完整解压至独立目录，双击 `GptAssistant.Windows.exe`。独立桌宠默认显示，也可从系统托盘操作；无需另装 .NET。
+2. 点击角色或托盘图标显示用量卡。右键选择角色、明暗主题、任务动画；可拖动独立桌宠，卡片约 5 秒收起。
+3. 在右键菜单中按需开启「本地会话日志」和「在线只读额度」。先执行一次本地 Codex 任务以生成会话目录；在线额度可自动识别并核验微软商店版官方 Codex CLI。四项隐私权限均默认关闭。
+4. 如需与原生桌宠联动，可选用窗口校准；若宿主不支持或未授权，仍可使用独立浮动助手和手动卡片。
+
+Windows 开发者签名（Authenticode）尚未配置；只从本仓库 Release 获取，并先核对 SHA-256。不要关闭 SmartScreen、UAC 或防护软件。详细步骤见 [Windows 使用指南](Windows/README.md)。
+
 ## 使用与隐私
 
 四项隐私权限均按需启用，以下是具体访问范围：
@@ -108,12 +114,13 @@ bash scripts/install.sh
 
 ## 测试与二次开发
 
-- `Sources/`：AppKit 页面、任务状态、额度解析与查询、局部屏幕检测。
+- `Sources/`：macOS AppKit 页面、任务状态、额度解析与查询、局部屏幕检测。
+- `Windows/`：WPF Windows 助手、跨平台核心逻辑和实机/CI 测试。
 - `Tests/`：额度/复位、任务状态、文件安全、透明度、原有角色测试。
 - `scripts/`：构建、离线自测、原创几何 fixture、可选用户级安装。
 - `docs/`：安装、资产输入、隐私、发布边界。
 
-仅运行 `bash scripts/test.sh` 即可使用隔离 fixture 进行回归；不要将真实账户日志、凭据、个人素材或构建产物提交到仓库。实际 Codex 窗口与真账号端到端行为需要在目标机另行验证。见 [功能与安全验收记录](docs/VALIDATION.md)。
+仅运行 `bash scripts/test.sh` 即可使用隔离 fixture 进行回归；不要将真实账户日志、凭据、个人素材或构建产物提交到仓库。Windows 使用 .NET 10 SDK，可从 [Windows 使用指南](Windows/README.md) 执行构建及自测。核心实机验收与未验证范围见 [macOS 验收记录](docs/VALIDATION.md)、[Windows 验收记录](Windows/docs/VALIDATION.md)。
 
 ## 许可、素材来源与致谢
 

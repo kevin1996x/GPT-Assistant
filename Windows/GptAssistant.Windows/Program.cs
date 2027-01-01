@@ -19,6 +19,7 @@ internal static class Program
     {
         if (args.Length == 1 && args[0] == "--self-test") return SelfTest.Run();
         if (args.Length != 0) return 2; // no hidden host/account modes
+        // Preserve the pre-1.0 mutex name so an old preview and this release cannot run together.
         using var singleton = new Mutex(true, @"Local\GPTAssistantWindows-0.9", out bool acquired);
         if (!acquired) return 0;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

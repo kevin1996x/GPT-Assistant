@@ -1,6 +1,6 @@
 # GPT Assistant
 
-An independent macOS companion for Codex desktop pets: quota cards, task-state animation, and adaptive layout. It does not patch the Codex/ChatGPT client.
+An independent macOS / Windows companion for Codex desktop pets: quota cards, task-state animation, and adaptive layout. It does not patch the Codex/ChatGPT client.
 
 English · [简体中文](README.md)
 
@@ -34,20 +34,22 @@ English · [简体中文](README.md)
 
 ## Platform support
 
-| Platform | GPT Assistant | Native pets |
-| --- | --- | --- |
-| macOS 15+ (Apple silicon) | Supported, version 0.9.0 | Codex v2 |
-| Windows | In development; the macOS app does not run on Windows | Codex v2 resource format; not tested on Windows |
+- **macOS 15+ (Apple silicon):** native Codex v2 pets and an AppKit companion; offline regressions on macOS 27.3.1.
+- **Windows 10/11 x64:** native WPF floating companion; launch, quota, task events and card display verified on a real x64 device with Microsoft Store Codex.
+- **Windows 10/11 ARM64:** Windows ARM64 CI build, core tests, offline UI and packaging passed; a physical device has not been tested.
 
-Minimum deployment target macOS 15; validated on macOS 27.3.1. Client layouts, logs and CLI paths may change. The unified 1.0.0 is planned after Windows device acceptance. Not an official OpenAI product.
+The independent Windows pet does not require native pet loading. Optional native-pet calibration depends on the host version, DPI and permissions. Not an official OpenAI product.
 
-## Download and install (macOS)
+## Download
 
-Download the [latest release](https://github.com/kevin1996x/GPT-Assistant/releases/latest):
+From [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest):
 
-- `GPT-Assistant-0.9.0-macOS-arm64.zip`: helper, four matching atlases, installation and service scripts.
-- `remielle-codex-v2.zip`, `xiaobai-a.zip`, `xiaobai-b.zip`, `xiaobai-c.zip`: native pet resources. See [pets](pets/).
+- `GPT-Assistant-1.0.0-macOS-arm64.zip`: Mac companion and four matching atlases.
+- `GPT-Assistant-1.0.0-win-x64.zip` / `GPT-Assistant-1.0.0-win-arm64.zip`: Windows companion; download your architecture.
+- `remielle-codex-v2.zip`, `xiaobai-a.zip`, `xiaobai-b.zip`, `xiaobai-c.zip`: native Codex v2 pet resources. See [pets](pets/).
 - `SHA256SUMS.txt`: verify each archive.
+
+## Install and use on macOS
 
 1. Extract a pet ZIP and copy the directory containing `pet.json` and `spritesheet.webp` to `~/.codex/pets/`. Back up existing matching directories. Open Codex Settings → Pets, refresh and select the pet.
 2. Extract the helper ZIP. Double-click `install.command` or run the following commands **from the extracted folder** while Codex is running:
@@ -62,6 +64,15 @@ bash scripts/show-card.command
 4. Use `stop.command` and `resume.command` to suspend/restart the helper; choose color appearance or animation from its card. For existing installations see [upgrade/uninstall](docs/INSTALL.md).
 
 The application is ad-hoc signed, not Apple notarized. Verify the release checksum and source before following [Apple's per-app instructions](https://support.apple.com/en-us/102445). Never disable Gatekeeper/SIP; stop if macOS reports malware or a damaged file. Installation uses user-level paths and preserves existing installations.
+
+## Install and use on Windows
+
+1. Extract the entire matching ZIP to a dedicated directory and launch `GptAssistant.Windows.exe`. The standalone floating pet and tray icon are available by default; no separate .NET installation is needed.
+2. Click the pet or tray icon for the quota card. Right-click to choose the character, light/dark theme and animation. Drag the standalone pet; the card dismisses after about five seconds.
+3. Enable local sessions and online read-only quota only if needed. Run a local Codex task first to create the session directory. The helper can detect and validate the official Microsoft Store Codex CLI. All four optional privacy permissions are off by default.
+4. Optional native-pet calibration depends on client support; the standalone pet and tray remain available as a fallback.
+
+The Windows application is not Authenticode-signed. Verify release provenance and SHA-256; never disable SmartScreen, UAC or antivirus. See the [Windows guide](Windows/README.md).
 
 ## Build and test
 
@@ -79,7 +90,7 @@ bash scripts/build.sh
 bash scripts/test.sh
 ```
 
-The demo uses geometric fixtures and can only run offline tests; it does not access real sessions, network accounts or install a service. See [asset format](docs/ASSETS.md).
+The demo uses geometric fixtures and can only run offline tests; it does not access real sessions, network accounts or install a service. See [asset format](docs/ASSETS.md). Windows builds use .NET 10 SDK; see the [Windows guide](Windows/README.md).
 
 ## Privacy
 
@@ -94,7 +105,7 @@ Disable any option at any time. Actual device layout, account refresh, screen pe
 
 ## Structure and contribution
 
-`Sources/` contains AppKit and runtime logic, `Tests/` offline regressions, `scripts/` the build/test/install entry points, and `docs/` technical notes. Never commit credentials, real logs, personal images, or generated app bundles. Report reproducible issues using synthetic data. See the [validation record](docs/VALIDATION.md).
+`Sources/` contains macOS AppKit and runtime logic, `Tests/` offline regressions, `scripts/` the Mac build/test/install entry points, `Windows/` the native WPF app and core tests, and `docs/` technical notes. Never commit credentials, real logs, personal images, or generated app bundles. Report reproducible issues using synthetic data. See the [macOS validation record](docs/VALIDATION.md) and [Windows validation record](Windows/docs/VALIDATION.md).
 
 ## Attribution and license
 

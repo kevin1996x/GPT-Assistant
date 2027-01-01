@@ -69,7 +69,7 @@ internal static class QuotaTransport
                 await running.StandardInput.BaseStream.WriteAsync(bytes.AsMemory(), ct);
                 await running.StandardInput.BaseStream.FlushAsync(ct);
             }
-            await Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"gpt_assistant\",\"title\":\"GPT Assistant\",\"version\":\"0.9.0\"}}}");
+            await Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"gpt_assistant\",\"title\":\"GPT Assistant\",\"version\":\"1.0.0\"}}}");
             var buffer = new byte[4096];
             using var line = new MemoryStream();
             int readTotal = 0;

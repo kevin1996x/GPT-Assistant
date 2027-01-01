@@ -1,6 +1,6 @@
 # Windows development verification
 
-2027-01-01 · Windows development version 0.9.0.
+2027-01-01 · Windows 0.9.0 development acceptance used as the basis for 1.0.0.
 
 - The official .NET SDK 10.0.405 for macOS ARM64 was downloaded using Microsoft's release metadata; the archive SHA-512 was verified. Toolchain installed in an isolated temporary directory, not globally.
 - Independent Release cross-build of the WPF app on macOS: 0 warnings, 0 errors. The Core synthetic regression runner: 99 assertions passed; Windows file-handle tests are explicitly skipped on non-Windows and will run in Windows CI.
@@ -10,6 +10,6 @@
 
 - GitHub Actions Windows x64 / ARM64 [run 53105731262](https://github.com/kevin1996x/GPT-Assistant/actions/runs/53105731262): each passed 110 assertions including actual Windows file handles, published self-contained packages, and generated 12 synthetic WPF previews. Both downloaded ZIPs passed SHA-256 and decompression checks.
 - Physical Windows x64 (Microsoft Store Codex): the signed CLI has no PE version-resource fields; the old strict identity gate rejected it despite passing WinVerifyTrust and publisher verification. The fix additionally verifies the exact path of the registered, healthy Store-signed official package when both version strings are blank, retaining path, handle, signer, and trust validation. On the real device, the same identity check then accepted the CLI, auto-detection found it, and rejected the desktop host as a CLI. `Windows/tests/Verify-InstalledCodexCli.ps1` reproduces this gate without opening a session or launching the CLI. The patched physical Windows offline self-test rendered 12 previews successfully and the standalone process launched.
-- Real account query, actual local session animation, independent consent, native pet calibration, and device interaction acceptance remain pending; on the test PC there was no local sessions directory before the first local task. The acceptance test did not read any account or session data.
+- Physical Windows x64 final core acceptance: the owner explicitly enabled online quota and local sessions; the read-only signed CLI query returned fresh quota, and bounded local historical quota parsing succeeded. The owner confirmed the displayed card was normal. A single read-only local test task returned OK; the actual session was parsed with the original authorization timestamp and yielded Start + Complete events and quota metadata. An isolated synthetic-file test of the production SessionPump on the physical device delivered Start=1 and Complete=1. No private account values or conversation text were recorded.
 
-Windows-specific CI and the real Codex client, account, DPI, signature, permissions, window calibration, installation/exit and startup acceptance are distinct gates. No 1.0.0 release before actual device acceptance.
+Core x64 acceptance is complete. Physical ARM64, native-host calibration, global mouse/screen opt-ins, arbitrary DPI/monitor arrangements, and all installation/startup/upgrade scenarios are not fully verified on physical machines. Native pet support depends on the host; the independent floating pet is the supported fallback. The application is not Authenticode-signed.
