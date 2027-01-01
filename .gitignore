@@ -27,6 +27,10 @@ node_modules/
 !/docs/preview.png
 
 !/docs/preview-xiaobai-*.png
+!/docs/preview-remielle.gif
+!/docs/preview-xiaobai-a.gif
+!/docs/preview-xiaobai-b.gif
+!/docs/preview-xiaobai-c.gif
 !/assets/assistant/*/mask.png
 !/assets/assistant/*/atlas.webp
 !/assets/assistant/*/wave.webp

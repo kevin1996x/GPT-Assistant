@@ -4,20 +4,20 @@
 
 简体中文 · [English](README.en.md)
 
-## 角色与用量卡片预览
+## 角色与用量卡片动态预览
 
 <table>
   <tr>
-    <td align="center"><strong>小蕾米</strong><br><img src="docs/preview.png" width="420" alt="小蕾米 quota card preview"></td>
-    <td align="center"><strong>小白 A · 轻盈立绘</strong><br><img src="docs/preview-xiaobai-a.png" width="420" alt="小白 A · 轻盈立绘 quota card preview"></td>
+    <td align="center"><strong>小蕾米</strong><br><img src="docs/preview-remielle.gif" width="420" alt="小蕾米 动态用量卡片预览"></td>
+    <td align="center"><strong>小白 A · 轻盈立绘</strong><br><img src="docs/preview-xiaobai-a.gif" width="420" alt="小白 A · 轻盈立绘 动态用量卡片预览"></td>
   </tr>
   <tr>
-    <td align="center"><strong>小白 B · 浅雾紫站姿</strong><br><img src="docs/preview-xiaobai-b.png" width="420" alt="小白 B · 浅雾紫站姿 quota card preview"></td>
-    <td align="center"><strong>小白 C · 托腮坐姿</strong><br><img src="docs/preview-xiaobai-c.png" width="420" alt="小白 C · 托腮坐姿 quota card preview"></td>
+    <td align="center"><strong>小白 B · 浅雾紫站姿</strong><br><img src="docs/preview-xiaobai-b.gif" width="420" alt="小白 B · 浅雾紫站姿 动态用量卡片预览"></td>
+    <td align="center"><strong>小白 C · 托腮坐姿</strong><br><img src="docs/preview-xiaobai-c.gif" width="420" alt="小白 C · 托腮坐姿 动态用量卡片预览"></td>
   </tr>
 </table>
 
-<sub>四套角色与亮色/暗色用量卡片的 AppKit 模拟截图，额度为虚拟示例，不含真实账户信息。</sub>
+<sub>四段 8 秒循环动图使用项目现有角色动画原帧和当前 AppKit 明暗用量卡片，依次展示工作、等待确认、完成、挥手与待机。额度及重置时间均为模拟数据，不含真实账户信息；为离线组合演示，非真实账号录屏。角色素材权利及使用限制见 <a href="NOTICE.md">来源与许可声明</a>。</sub>
 
 ## 功能
 

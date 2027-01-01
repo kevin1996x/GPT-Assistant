@@ -4,20 +4,20 @@ An independent macOS companion for Codex desktop pets: quota cards, task-state a
 
 English · [简体中文](README.md)
 
-## Pet and quota card previews
+## Animated pet and quota card previews
 
 <table>
   <tr>
-    <td align="center"><strong>Remielle</strong><br><img src="docs/preview.png" width="420" alt="Remielle quota card preview"></td>
-    <td align="center"><strong>Xiaobai A · Standing</strong><br><img src="docs/preview-xiaobai-a.png" width="420" alt="Xiaobai A · Standing quota card preview"></td>
+    <td align="center"><strong>Remielle</strong><br><img src="docs/preview-remielle.gif" width="420" alt="Remielle animated quota card preview"></td>
+    <td align="center"><strong>Xiaobai A · Standing</strong><br><img src="docs/preview-xiaobai-a.gif" width="420" alt="Xiaobai A · Standing animated quota card preview"></td>
   </tr>
   <tr>
-    <td align="center"><strong>Xiaobai B · Mist violet</strong><br><img src="docs/preview-xiaobai-b.png" width="420" alt="Xiaobai B · Mist violet quota card preview"></td>
-    <td align="center"><strong>Xiaobai C · Seated</strong><br><img src="docs/preview-xiaobai-c.png" width="420" alt="Xiaobai C · Seated quota card preview"></td>
+    <td align="center"><strong>Xiaobai B · Mist violet</strong><br><img src="docs/preview-xiaobai-b.gif" width="420" alt="Xiaobai B · Mist violet animated quota card preview"></td>
+    <td align="center"><strong>Xiaobai C · Seated</strong><br><img src="docs/preview-xiaobai-c.gif" width="420" alt="Xiaobai C · Seated animated quota card preview"></td>
   </tr>
 </table>
 
-<sub>AppKit previews of four pets with light/dark quota cards. Values are synthetic examples, not real account data.</sub>
+<sub>Four 8-second loops combine the existing character animation frames and current AppKit light/dark quota cards to illustrate working, waiting for approval, completed, waving and idle states. Quotas and reset times are synthetic examples, not real account data; these are offline composites, not live account recordings. See <a href="NOTICE.md">attribution and asset-use restrictions</a>.</sub>
 
 ## Features
 
