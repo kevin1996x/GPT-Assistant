@@ -99,7 +99,7 @@ Open the card with the show-card script, right-click, match the pet and choose o
 - Local session support reads bounded excerpts of files that may contain conversation text. Only event state and quota are extracted; text is not saved or uploaded. Historical quota is not confirmed as belonging to the active account.
 - Online quota uses the verified local Codex CLI and existing login, without reading tokens directly or submitting tasks.
 - Mouse handling passively checks left mouse clicks/drags on verified pet windows; no keyboard monitoring or collection.
-- Screen detection, separately opt-in plus macOS permission, examines a crop of the verified pet window for transparency only. No audio, image storage, or upload.
+- Screen detection is separately opt-in: on macOS it examines a crop of the verified pet window for transparency with system permission; on Windows it samples a small client-area pixel region of the verified, calibrated window for conservative avoidance. No audio, image storage, or upload.
 
 Disable any option at any time. Actual device layout, account refresh, screen permissions and installation must be tested separately. See [security](docs/SECURITY.md).
 

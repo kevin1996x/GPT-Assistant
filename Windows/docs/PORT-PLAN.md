@@ -1,4 +1,6 @@
-# GPT Assistant Windows port (0.9.0 development)
+# GPT Assistant Windows port (historical 0.9.0 development plan)
+
+> This is the original development plan, not current release status. See [current Windows validation](VALIDATION.md) and [usage](../README.md) for 1.0.0 scope and remaining limitations.
 
 **Goal:** Deliver a native Windows companion with comparable user-facing behavior to macOS 0.9.0, without modifying or injecting code into Codex, changing its permissions, or accessing account/session data without explicit consent.
 
