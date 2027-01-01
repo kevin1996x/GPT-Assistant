@@ -37,8 +37,8 @@ jobs:
           codesign --verify --deep --strict "$app"
           test "$(lipo -archs "$app/Contents/MacOS/RemielleUsage")" = arm64
           mkdir -p "$RUNNER_TEMP/gpt-assistant-real-preview"
-          "$app/Contents/MacOS/RemielleUsage" --test "$RUNNER_TEMP/gpt-assistant-real-preview" | tee "$RUNNER_TEMP/gpt-assistant-real-preview/test.log"
-          grep -q 'PASS FSEvents' "$RUNNER_TEMP/gpt-assistant-real-preview/test.log"
+          "$app/Contents/MacOS/RemielleUsage" --test "$RUNNER_TEMP/gpt-assistant-real-preview" | tee "$RUNNER_TEMP/gpt-assistant-real-preview.log"
+          grep -q 'PASS FSEvents' "$RUNNER_TEMP/gpt-assistant-real-preview.log"
           mkdir -p build/ci
           ditto -c -k --sequesterRsrc --keepParent "$app" build/ci/RemielleUsage-arm64.zip
           (cd build/ci && shasum -a 256 RemielleUsage-arm64.zip > SHA256SUMS.txt)
@@ -49,6 +49,6 @@ jobs:
           path: |
             build/ci/RemielleUsage-arm64.zip
             build/ci/SHA256SUMS.txt
-            ${{ runner.temp }}/gpt-assistant-real-preview/test.log
+            ${{ runner.temp }}/gpt-assistant-real-preview.log
           retention-days: 3
           if-no-files-found: error
