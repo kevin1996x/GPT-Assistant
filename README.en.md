@@ -5,9 +5,11 @@ An independent macOS companion for Codex desktop pets: quota cards, task-state a
 English · [简体中文](README.md)
 
 
-<img src="docs/preview.png" width="820" alt="Synthetic quota-card preview">
+<img src="docs/preview.png" width="820" alt="Remielle with light and dark quota cards">
 
-<sub>Synthetic quota-card preview rendered by the offline tests; original geometric icon and mock values, no third-party art or real account data.</sub>
+<sub>AppKit preview of Remielle alongside light/dark quota cards, using mock values rather than real account data. See attribution below.</sub>
+
+[Xiaobai A](docs/preview-xiaobai-a.png) · [Xiaobai B](docs/preview-xiaobai-b.png) · [Xiaobai C](docs/preview-xiaobai-c.png)
 
 ## Features
 
@@ -17,29 +19,54 @@ English · [简体中文](README.md)
 - Optional read-only quota query using a verified, installed Codex CLI.
 - Four separately opt-in privacy controls, off by default.
 
-Target: macOS 15+, Apple silicon tested development environment, compatible Codex desktop client. Client layout, local logs and CLI paths may change. Not an official OpenAI product.
+## Platform support
+
+| Platform | GPT Assistant | Native pets |
+| --- | --- | --- |
+| macOS 15+ (Apple silicon) | Supported, version 0.9.0 | Codex v2 |
+| Windows | In development; the macOS app does not run on Windows | Codex v2 resource format; not tested on Windows |
+
+Minimum deployment target macOS 15; validated on macOS 27.3.1. Client layouts, logs and CLI paths may change. The unified 1.0.0 is planned after Windows device acceptance. Not an official OpenAI product.
+
+## Download and install (macOS)
+
+Download the [latest release](https://github.com/kevin1996x/GPT-Assistant/releases/latest):
+
+- `GPT-Assistant-0.9.0-macOS-arm64.zip`: helper, four matching atlases, installation and service scripts.
+- `remielle-codex-v2.zip`, `xiaobai-a.zip`, `xiaobai-b.zip`, `xiaobai-c.zip`: native pet resources. See [pets](pets/).
+- `SHA256SUMS.txt`: verify each archive.
+
+1. Extract a pet ZIP and copy the directory containing `pet.json` and `spritesheet.webp` to `~/.codex/pets/`. Back up existing matching directories. Open Codex Settings → Pets, refresh and select the pet.
+2. Extract the helper ZIP. Double-click `install.command` or run the following commands **from the extracted folder** while Codex is running:
+
+```bash
+bash scripts/install.sh
+bash scripts/resume.command
+bash scripts/show-card.command
+```
+
+3. Right-click the card and match your active pet. In the privacy permissions menu, enable each needed feature explicitly. Click the pet or run the show-card script; cards dismiss after about five seconds.
+4. Use `stop.command` and `resume.command` to suspend/restart the helper; choose color appearance or animation from its card. For existing installations see [upgrade/uninstall](docs/INSTALL.md).
+
+The application is ad-hoc signed, not Apple notarized. Verify the release checksum and source before following [Apple's per-app instructions](https://support.apple.com/en-us/102445). Never disable Gatekeeper/SIP; stop if macOS reports malware or a damaged file. Installation uses user-level paths and preserves existing installations.
 
 ## Build and test
 
-Install Xcode or its Command Line Tools (Swift 6 toolchain / Swift 5 language mode) and Python 3. An active graphical macOS session is required for AppKit tests.
+Install Xcode/Command Line Tools (Swift 6 toolchain / Swift 5 language mode) and Python 3, with a graphical macOS session. The normal helper build uses the published atlases:
+
+```bash
+bash scripts/build.sh --assets assets/assistant
+bash scripts/install.sh
+```
+
+For the isolated offline test demo:
 
 ```bash
 bash scripts/build.sh
 bash scripts/test.sh
 ```
 
-The default build generates original geometric offline test fixtures and can only run its test entry point. It does not install a service, read real sessions or query a real account. Test outputs include synthetic UI screenshots.
-
-For local use with assets you are authorized to use:
-
-```bash
-bash scripts/build.sh --assets "/path/to/authorized-assets"
-bash scripts/install.sh
-bash scripts/resume.command
-bash scripts/show-card.command
-```
-
-See [asset format](docs/ASSETS.md) and [installation](docs/INSTALL.md). The helper is ad-hoc signed, not Apple notarized. It will not overwrite an existing installation. Native pets must be obtained lawfully and installed separately through the client.
+The demo uses geometric fixtures and can only run offline tests; it does not access real sessions, network accounts or install a service. See [asset format](docs/ASSETS.md).
 
 ## Privacy
 
@@ -54,10 +81,10 @@ Disable any option at any time. Actual device layout, account refresh, screen pe
 
 ## Structure and contribution
 
-`Sources/` contains AppKit and runtime logic, `Tests/` offline regressions, `scripts/` the build/test/install entry points, and `docs/` technical notes. Never commit credentials, real logs, private art, or generated app bundles. Report reproducible issues using synthetic data. See the [validation record](docs/VALIDATION.md).
+`Sources/` contains AppKit and runtime logic, `Tests/` offline regressions, `scripts/` the build/test/install entry points, and `docs/` technical notes. Never commit credentials, real logs, personal images, or generated app bundles. Report reproducible issues using synthetic data. See the [validation record](docs/VALIDATION.md).
 
 ## Attribution and license
 
 **Inspiration and credits:** The idea for the Remielle desktop-pet helper originated from [HanaAyane / remielle-codex-pet](https://github.com/HanaAyane/remielle-codex-pet). Thanks to its creator for the pet concept and resource organization. GPT Assistant is not a code fork: its quota querying, task-state animation, AppKit cards, mouse interaction and privacy controls were independently developed. Both use the standard Codex v2 pet resource format.
 
-Original helper code and independently generated test-fixture code are provided under the [PolyForm Noncommercial License 1.0.0](LICENSE); commercial use requires a separate authorization. Source code and artwork have separate rights. The historical Remielle design references [HanaAyane's pet project](https://github.com/HanaAyane/remielle-codex-pet), whose actions derive from HoYoverse event-page GIFs arranged, edited and AI-redrawn. Those rights remain with their owners; see its [asset terms](https://github.com/HanaAyane/remielle-codex-pet/blob/main/ASSET-USAGE.md) and [notice](https://github.com/HanaAyane/remielle-codex-pet/blob/main/NOTICE.md). See [NOTICE](NOTICE.md). Third-party character art, sprites, game icons and derived packages are not included and are not licensed by this project. Thanks to their creators and rights holders; this is not affiliated with OpenAI, HoYoverse, or other creators.
+Original helper code and independently generated test-fixture code are provided under the [PolyForm Noncommercial License 1.0.0](LICENSE); commercial use requires a separate authorization. Source code and artwork have separate rights. The historical Remielle design references [HanaAyane's pet project](https://github.com/HanaAyane/remielle-codex-pet), whose actions derive from HoYoverse event-page GIFs arranged, edited and AI-redrawn. Those rights remain with their owners; see its [asset terms](https://github.com/HanaAyane/remielle-codex-pet/blob/main/ASSET-USAGE.md) and [notice](https://github.com/HanaAyane/remielle-codex-pet/blob/main/NOTICE.md). See [NOTICE](NOTICE.md). Character artwork and sprites are provided for noncommercial fan learning and display only under applicable rights-holder terms, separate from the source-code license. The original game icon is not bundled. Thanks to their creators and rights holders; this is not affiliated with OpenAI, HoYoverse, or other creators.

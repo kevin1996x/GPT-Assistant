@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app="$PWD/build/private/RemielleUsage.app"
+# Release archives place the verified helper next to scripts/.
+if [[ -d "$PWD/RemielleUsage.app" && ! -L "$PWD/RemielleUsage.app" ]]; then app="$PWD/RemielleUsage.app"; fi
 name=local.remielle.usage
 dest="$HOME/Applications/RemielleUsage.app"
 plist="$HOME/Library/LaunchAgents/$name.plist"

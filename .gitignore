@@ -23,5 +23,11 @@ node_modules/
 *.p12
 *.key
 
-# Only the original, synthetic card preview is tracked.
+# Approved current release assets only; all other private images stay ignored.
 !/docs/preview.png
+
+!/docs/preview-xiaobai-*.png
+!/assets/assistant/*/mask.png
+!/assets/assistant/*/atlas.webp
+!/assets/assistant/*/wave.webp
+!/pets/*/spritesheet.webp

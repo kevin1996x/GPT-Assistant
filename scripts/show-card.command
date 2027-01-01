@@ -3,7 +3,7 @@ set -eu
 app="$HOME/Applications/RemielleUsage.app"
 service="gui/$(id -u)/local.remielle.usage"
 if [[ ! -d "$app" || "$(/usr/bin/plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" != 23 ]]; then
-  echo "请先按使用说明安装共用助手 1.19。"
+  echo "请先按使用说明安装共用助手 0.9.0（内部构建 23）。"
   exit 1
 fi
 /usr/bin/codesign --verify --strict "$app" || { echo "程序资源损坏，请从工作区重新复制已验证的助手。"; exit 1; }

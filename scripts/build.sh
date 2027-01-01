@@ -47,7 +47,7 @@ cat > "$stage/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>$bundleid</string>
 <key>CFBundleExecutable</key><string>RemielleUsage</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.19</string>
+<key>CFBundleShortVersionString</key><string>0.9.0</string>
 <key>CFBundleVersion</key><string>23</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
