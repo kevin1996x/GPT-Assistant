@@ -4,12 +4,20 @@ An independent macOS companion for Codex desktop pets: quota cards, task-state a
 
 English · [简体中文](README.md)
 
+## Pet and quota card previews
 
-<img src="docs/preview.png" width="820" alt="Remielle with light and dark quota cards">
+<table>
+  <tr>
+    <td align="center"><strong>Remielle</strong><br><img src="docs/preview.png" width="420" alt="Remielle quota card preview"></td>
+    <td align="center"><strong>Xiaobai A · Standing</strong><br><img src="docs/preview-xiaobai-a.png" width="420" alt="Xiaobai A · Standing quota card preview"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Xiaobai B · Mist violet</strong><br><img src="docs/preview-xiaobai-b.png" width="420" alt="Xiaobai B · Mist violet quota card preview"></td>
+    <td align="center"><strong>Xiaobai C · Seated</strong><br><img src="docs/preview-xiaobai-c.png" width="420" alt="Xiaobai C · Seated quota card preview"></td>
+  </tr>
+</table>
 
-<sub>AppKit preview of Remielle alongside light/dark quota cards, using mock values rather than real account data. See attribution below.</sub>
-
-[Xiaobai A](docs/preview-xiaobai-a.png) · [Xiaobai B](docs/preview-xiaobai-b.png) · [Xiaobai C](docs/preview-xiaobai-c.png)
+<sub>AppKit previews of four pets with light/dark quota cards. Values are synthetic examples, not real account data.</sub>
 
 ## Features
 

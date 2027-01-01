@@ -4,12 +4,20 @@
 
 简体中文 · [English](README.en.md)
 
+## 角色与用量卡片预览
 
-<img src="docs/preview.png" width="820" alt="小蕾米与用量卡片的明暗主题预览">
+<table>
+  <tr>
+    <td align="center"><strong>小蕾米</strong><br><img src="docs/preview.png" width="420" alt="小蕾米 quota card preview"></td>
+    <td align="center"><strong>小白 A · 轻盈立绘</strong><br><img src="docs/preview-xiaobai-a.png" width="420" alt="小白 A · 轻盈立绘 quota card preview"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>小白 B · 浅雾紫站姿</strong><br><img src="docs/preview-xiaobai-b.png" width="420" alt="小白 B · 浅雾紫站姿 quota card preview"></td>
+    <td align="center"><strong>小白 C · 托腮坐姿</strong><br><img src="docs/preview-xiaobai-c.png" width="420" alt="小白 C · 托腮坐姿 quota card preview"></td>
+  </tr>
+</table>
 
-<sub>上图为小蕾米与亮色、暗色用量卡片的 AppKit 模拟截图，额度仅为示例，不是实际账户信息。角色素材来源见下方致谢。</sub>
-
-[小白 A 预览](docs/preview-xiaobai-a.png) · [小白 B 预览](docs/preview-xiaobai-b.png) · [小白 C 预览](docs/preview-xiaobai-c.png)
+<sub>四套角色与亮色/暗色用量卡片的 AppKit 模拟截图，额度为虚拟示例，不含真实账户信息。</sub>
 
 ## 功能
 
