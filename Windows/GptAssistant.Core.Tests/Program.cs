@@ -289,11 +289,197 @@ internal static class Program
         Console.WriteLine("PASS Windows handle traversal/hardlink / bounded incremental reading / revoke clears cursors");
     }
 
+    private static void Updates(string directory)
+    {
+        ReleaseVersion old=ReleaseVersion.Parse("1.3.0")!.Value, latest=ReleaseVersion.Parse("1.4.0")!.Value;
+        Check(old.CompareTo(latest)<0&&ReleaseVersion.Parse("1.10.0")!.Value.CompareTo(latest)>0,"numeric update comparison");
+        foreach(string text in new[]{"v1.4.0","1.4","1.4.0-beta","01.4.0","1.4.0.1","-1.4.0","9999999999.1.0"})
+            Check(ReleaseVersion.Parse(text) is null,"reject invalid update version");
+        byte[] Release(string tag,bool draft=false,bool prerelease=false)=>JsonSerializer.SerializeToUtf8Bytes(new{tag_name=tag,draft,prerelease});
+        Check(UpdateRelease.Latest(Release("v1.4.0"),old)==latest,"new stable release");
+        foreach(byte[] data in new[]{Release("v1.3.0"),Release("v1.2.9"),Release("v1.4.0",draft:true),Release("v1.4.0",prerelease:true),Release("v1.4.0-beta"),new byte[300000]})
+            Check(UpdateRelease.Latest(data,old) is null,"reject malformed or older release");
+        var pinned=UpdateManifest.PinnedKey.ToArray();
+        Check(pinned.Length==65&&pinned[0]==4,"owner public point is P-256 X9.63");
+        using(var productionPublic=System.Security.Cryptography.ECDsa.Create(new System.Security.Cryptography.ECParameters{
+            Curve=System.Security.Cryptography.ECCurve.NamedCurves.nistP256,
+            Q=new System.Security.Cryptography.ECPoint{X=pinned[1..33],Y=pinned[33..65]}}))
+        {
+          Check(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(productionPublic.ExportSubjectPublicKeyInfo())).ToLowerInvariant()=="8788fe98dc4a709c91bc705a6895cd3ffc1aee6f0a266e4fdd46dc40b77dd1c5","owner SPKI fingerprint exact");
+          byte[] interoperability=Convert.FromHexString("52656d694d617465207369676e617475726520766572696669636174696f6e2066697874757265206f6e6c793b206e6f7420612072656c65617365206d616e69666573742e0a");
+          byte[] interoperabilitySig=Convert.FromHexString("304402201614b89ddb4e7c41200616821f34030f623ff55ec9c2b5bc00caf2c4ae7d9a92022037b06a9deaa5201cc9ea0bf0e3fc79be10074348fb128efb61d5b211f497806c");
+          Check(productionPublic.VerifyData(interoperability,interoperabilitySig,System.Security.Cryptography.HashAlgorithmName.SHA256,System.Security.Cryptography.DSASignatureFormat.Rfc3279DerSequence),"owner public key verifies cross-platform synthetic ECDSA fixture");
+          Check(UpdateManifest.Verify(interoperability,interoperabilitySig,pinned,latest,old,28,UpdatePlatform.WindowsX64) is null,"signed interoperability text is not a release manifest");
+          interoperability[0]^=1;
+          Check(!productionPublic.VerifyData(interoperability,interoperabilitySig,System.Security.Cryptography.HashAlgorithmName.SHA256,System.Security.Cryptography.DSASignatureFormat.Rfc3279DerSequence),"tampered signed fixture rejected");
+        }
+        // All actual signing in tests uses a temporary fixture key only.
+        byte[] payload=Bytes("test update package");
+        string hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+        byte[] manifest=JsonSerializer.SerializeToUtf8Bytes(new{schema=1,repository="kevin1996x/GPT-Assistant",version="1.4.0",build=29,assets=new[]{new{platform="win-x64",filename="GPT-Assistant-1.4.0-win-x64.zip",bytes=payload.Length,sha256=hash}}});
+        using var key=System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        byte[] Sign(byte[] data)=>key.SignData(data,System.Security.Cryptography.HashAlgorithmName.SHA256,System.Security.Cryptography.DSASignatureFormat.Rfc3279DerSequence);
+        var point=key.ExportParameters(false).Q;
+        byte[] publicKey=[4,..point.X!,..point.Y!];
+        byte[] signature=Sign(manifest);
+        var asset=UpdateManifest.Verify(manifest,signature,publicKey,latest,old,28,UpdatePlatform.WindowsX64);
+        Check(asset is not null,"valid ECDSA signed manifest");
+        Check(asset!.Matches(payload)&&!asset.Matches(Bytes("tamper")),"payload SHA256 and length");
+        Check(asset.Url.AbsoluteUri=="https://github.com/kevin1996x/GPT-Assistant/releases/download/v1.4.0/GPT-Assistant-1.4.0-win-x64.zip","static official URL");
+        var storage=new Uri("https://release-assets.githubusercontent.com/github-production-release-asset/123/file?token=synthetic");
+        Check(UpdateAssetUrl.Allowed(asset.Url)&&UpdateAssetUrl.Redirect(asset.Url,storage),"official archive storage redirect");
+        foreach(string badUrl in new[]{"http://github.com/kevin1996x/GPT-Assistant/releases/download/v1.4.0/update-manifest.json","https://github.com/another/repo/releases/download/v1.4.0/update-manifest.json","https://github.com/kevin1996x/GPT-Assistant/releases/download/v1.4.0/evil.exe","https://release-assets.githubusercontent.com.evil.test/github-production-release-asset/123/file","https://user@example.com/path"})
+        {
+            Uri badAsset=new(badUrl);Check(!UpdateAssetUrl.Allowed(badAsset)&&!UpdateAssetUrl.Redirect(asset.Url,badAsset),"foreign asset URL/redirect blocked");
+        }
+        Check(UpdateManifest.Verify(manifest,signature,[],latest,old,28,UpdatePlatform.WindowsX64) is null,"no pinned key fails closed");
+        Check(UpdateManifest.Verify([..manifest,32],signature,publicKey,latest,old,28,UpdatePlatform.WindowsX64) is null,"signed bytes changed");
+        Check(UpdateManifest.Verify(manifest,signature,publicKey,latest,latest,28,UpdatePlatform.WindowsX64) is null,"cannot reinstall equal release");
+        Check(UpdateManifest.Verify(manifest,signature,publicKey,latest,old,28,UpdatePlatform.WindowsArm64) is null,"wrong architecture");
+        byte[] bad=Bytes(Encoding.UTF8.GetString(manifest).Replace("GPT-Assistant-1.4.0-win-x64.zip","../evil.zip"));
+        Check(UpdateManifest.Verify(bad,Sign(bad),publicKey,latest,old,28,UpdatePlatform.WindowsX64) is null,"signed arbitrary path rejected");
+        // macOS fixture temp paths under /var use an OS-managed symlink.
+        // Canonicalize only the fixture; the update stage must reject reparse points.
+        if(OperatingSystem.IsMacOS()&&directory.StartsWith("/var/",StringComparison.Ordinal))directory="/private"+directory;
+        string input=Path.Combine(directory,"update-input.zip"),stage=Path.Combine(directory,"staging");
+        File.WriteAllBytes(input,payload);Directory.CreateDirectory(stage);
+        string verified=asset.VerifiedCopy(input,stage);
+        Check(File.ReadAllBytes(verified).SequenceEqual(payload),"verified staged content");
+        File.Delete(verified);File.WriteAllBytes(input,payload.Select(b=>(byte)(b^1)).ToArray());
+        try{asset.VerifiedCopy(input,stage);Check(false,"tampered stage must fail");}catch(InvalidDataException){}
+        Check(!Directory.EnumerateFileSystemEntries(stage).Any(),"invalid staging is cleaned");
+        Check(!UpdateCheckPolicy.ShouldCheck(false,0,100000)&&!UpdateCheckPolicy.ShouldCheck(true,90000,100000)&&UpdateCheckPolicy.ShouldCheck(true,0,100000),"opt-in daily cadence");
+        string pipeline=Path.Combine(directory,"pipeline");Directory.CreateDirectory(pipeline);
+        var requests=new List<string>();
+        Task<byte[]> Fetch(Uri url,int cap,CancellationToken token)
+        {
+            requests.Add(url.Segments.Last());
+            return Task.FromResult(url.Segments.Last()=="update-manifest.json"?manifest:signature);
+        }
+        Task<string> Download(Uri url,int size,string incoming,CancellationToken token)
+        {
+            requests.Add(url.Segments.Last());Check(size==payload.Length,"signed download bound");
+            string path=Path.Combine(incoming,"payload.tmp");File.WriteAllBytes(path,payload);return Task.FromResult(path);
+        }
+        try{UpdatePreparation.PrepareAsync(latest,old,28,UpdatePlatform.WindowsX64,[],pipeline,Fetch,Download,CancellationToken.None).GetAwaiter().GetResult();Check(false,"no key allowed");}
+        catch(InvalidDataException){}
+        Check(requests.Count==0,"no request without pinned key");
+        string ready=UpdatePreparation.PrepareAsync(latest,old,28,UpdatePlatform.WindowsX64,publicKey,pipeline,Fetch,Download,CancellationToken.None).GetAwaiter().GetResult();
+        Check(requests.SequenceEqual(new[]{"update-manifest.json","update-manifest.sig","GPT-Assistant-1.4.0-win-x64.zip"}),"verify manifest before requesting archive");
+        Check(File.ReadAllBytes(ready).SequenceEqual(payload)&&!Directory.Exists(Path.Combine(pipeline,"incoming")),"prepare verified staged archive only");
+        UpdatePreparation.Recheck(ready,latest,old,UpdatePlatform.WindowsX64,publicKey,CancellationToken.None);
+        File.WriteAllBytes(ready,payload.Select(b=>(byte)(b^1)).ToArray());
+        try{UpdatePreparation.Recheck(ready,latest,old,UpdatePlatform.WindowsX64,publicKey,CancellationToken.None);Check(false,"changed staged archive allowed after prompt");}catch(InvalidDataException){}
+        File.WriteAllBytes(ready,payload);
+        Check(asset.MatchesFile(ready,CancellationToken.None),"post-confirmation recheck validates exact staged hash");
+        Console.WriteLine("PASS update metadata, signature, architecture, staging and schedule");
+    }
+
+    private static void PortableUpdates(string directory)
+    {
+        if(OperatingSystem.IsMacOS()&&directory.StartsWith("/var/",StringComparison.Ordinal))directory="/private"+directory;
+        string root=Path.Combine(directory,"portable"),app=Path.Combine(root,"Application"),stage=Path.Combine(root,"stage");
+        string verified=Path.Combine(stage,"verified");
+        Directory.CreateDirectory(app);Directory.CreateDirectory(verified);
+        File.WriteAllText(PortableUpdate.Executable(app),"old");File.WriteAllText(Path.Combine(app,"local-extra.txt"),"personal");
+        string settings=Path.Combine(root,"settings.json");File.WriteAllText(settings,"preferences");
+        string archive=Path.Combine(verified,"GPT-Assistant-1.4.0-win-x64.zip");
+        void Zip(string path,params (string Name,int Attributes)[] extra)
+        {
+            using var zip=System.IO.Compression.ZipFile.Open(path,System.IO.Compression.ZipArchiveMode.Create);
+            foreach(var item in new[]{("GptAssistant.Windows.exe",0),("Updater/GptAssistant.UpdateWorker.exe",0)}.Concat(extra))
+            {
+                var entry=zip.CreateEntry(item.Item1);entry.ExternalAttributes=item.Item2;
+                using var stream=entry.Open();stream.Write(Bytes("fixture-new"));
+            }
+        }
+        Zip(archive);
+        byte[] payload=File.ReadAllBytes(archive);
+        string hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+        byte[] manifest=JsonSerializer.SerializeToUtf8Bytes(new{schema=1,repository=UpdateRelease.Repository,version="1.4.0",build=29,assets=new[]{new{platform="win-x64",filename=Path.GetFileName(archive),bytes=payload.Length,sha256=hash}}});
+        using var key=System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var point=key.ExportParameters(false).Q;byte[] publicKey=[4,..point.X!,..point.Y!];
+        byte[] signature=key.SignData(manifest,System.Security.Cryptography.HashAlgorithmName.SHA256,System.Security.Cryptography.DSASignatureFormat.Rfc3279DerSequence);
+        File.WriteAllBytes(Path.Combine(verified,"update-manifest.json"),manifest);
+        string sigPath=Path.Combine(verified,"update-manifest.sig");File.WriteAllBytes(sigPath,[1,2,3]);
+        ReleaseVersion current=new(1,3,0),target=new(1,4,0);
+        try{PortableUpdate.Prepare(stage,current,target,publicKey,UpdatePlatform.WindowsX64);Check(false,"invalid worker signature accepted");}catch(InvalidDataException){}
+        Check(File.ReadAllText(PortableUpdate.Executable(app))=="old","bad proof preserves old app");
+        File.WriteAllBytes(sigPath,signature);
+        var broken=payload.ToArray();broken[0]^=1;File.WriteAllBytes(archive,broken);
+        try{PortableUpdate.Prepare(stage,current,target,publicKey,UpdatePlatform.WindowsX64);Check(false,"invalid worker hash accepted");}catch(InvalidDataException){}
+        File.WriteAllBytes(archive,payload);
+        var candidate=PortableUpdate.Prepare(stage,current,target,publicKey,UpdatePlatform.WindowsX64);
+        Check(File.ReadAllText(PortableUpdate.Executable(candidate))=="fixture-new","signed candidate extracted");
+        string backup=Path.Combine(stage,"backup"),failed=Path.Combine(stage,"failed");
+        int restore=0;
+        try{PortableUpdate.Swap(app,candidate,backup,failed,_=>false,()=>restore++);Check(false,"startup failure ignored");}catch(IOException){}
+        Check(File.ReadAllText(PortableUpdate.Executable(app))=="old"&&File.ReadAllText(Path.Combine(app,"local-extra.txt"))=="personal"&&restore==1,"failed startup restores full old app");
+        Check(File.ReadAllText(settings)=="preferences"&&Directory.Exists(failed),"external settings unchanged, failed candidate retained");
+        Directory.Move(failed,candidate);
+        PortableUpdate.Swap(app,candidate,backup,failed,_=>true,()=>restore++);
+        Check(File.ReadAllText(PortableUpdate.Executable(app))=="fixture-new"&&File.ReadAllText(PortableUpdate.Executable(backup))=="old","successful swap retains full old backup");
+        Check(File.ReadAllText(Path.Combine(backup,"local-extra.txt"))=="personal"&&File.ReadAllText(settings)=="preferences","portable extra and settings retained");
+        foreach(var bad in new[]{("../escape",0),("C:/path",0),("a\\bad",0),("NUL.txt",0),("dir/CON",0),("tail. ",0),("gptassistant.windows.exe",0),("Updater",0),("link",unchecked((int)0xa1ff0000))})
+        {
+            string malicious=Path.Combine(root,Guid.NewGuid()+".zip"),outDir=Path.Combine(root,Guid.NewGuid().ToString());Directory.CreateDirectory(outDir);
+            Zip(malicious,bad);
+            try{PortableUpdate.Extract(malicious,outDir);Check(false,"unsafe archive accepted: "+bad.Item1);}catch(InvalidDataException){}
+            Check(!Directory.EnumerateFileSystemEntries(outDir).Any(),"unsafe ZIP rejected before extraction");
+        }
+        Check(!WindowsUpdateTrust.CanInstall(current),"isolated test location cannot auto-install even with pinned release key");
+        string manual=Path.Combine(root,"manual.zip");
+        void ManualZip(params (string Name, byte[] Payload)[] items)
+        {
+            if(File.Exists(manual))File.Delete(manual);
+            using var zip=System.IO.Compression.ZipFile.Open(manual,System.IO.Compression.ZipArchiveMode.Create);
+            foreach(var item in items){var entry=zip.CreateEntry(item.Name);using var stream=entry.Open();stream.Write(item.Payload);}
+        }
+        ManualZip(("GptAssistant.Windows.exe",Bytes("not PE")));
+        Check(PortableUpdate.ManualStructureValid(manual),"normal manual ZIP does not require unused worker");
+        try{PortableUpdate.ValidateManualArchive(manual,target,UpdatePlatform.WindowsX64);Check(false,"invalid main PE accepted");}catch(InvalidDataException){}
+        ManualZip(("GptAssistant.Windows.exe",Bytes("dummy")),("../escape",Bytes("bad")));
+        Check(!PortableUpdate.ManualStructureValid(manual),"manual ZIP still rejects traversal");
+        ManualZip(("GptAssistant.Windows.exe",Bytes("dummy")),("gptassistant.windows.exe",Bytes("duplicate")));
+        Check(!PortableUpdate.ManualStructureValid(manual),"manual ZIP still rejects case-fold collision");
+        ManualZip(("README.txt",Bytes("no executable")));
+        Check(!PortableUpdate.ManualStructureValid(manual),"manual ZIP still requires root executable");
+        if(!OperatingSystem.IsWindows())
+            Check(!WindowsUpdateTrust.TryMarkInternetZone(manual)&&!File.Exists(manual+":Zone.Identifier"),"non-Windows marker fails without creating a sidecar");
+        Console.WriteLine("PASS Windows signed worker extraction, dangerous paths, directory swap, backup, failed startup rollback and settings preservation (synthetic)");
+    }
+
+    private static void RunModes()
+    {
+        Check(RunMode.Normalize(null)==RunMode.Independent&&RunMode.Normalize("invalid")==RunMode.Independent,"legacy Windows independent");
+        var life=new HostLifecycle();TimeSpan T(int seconds)=>TimeSpan.FromSeconds(seconds);
+        Check(!life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Absent,T(0)),"unseen host must not auto terminate");
+        Check(!life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Verified,T(1)),"verified host running");
+        Check(!life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Verified,T(4)),"hidden/minimized process remains verified");
+        Check(!life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Absent,T(5)),"exit grace");
+        Check(!life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Verified,T(6)),"reopen cancels exit");
+        Check(!life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Absent,T(7)),"new exit candidate");
+        Check(!life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Unknown,T(11)),"unknown host never auto terminates");
+        Check(!life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Absent,T(12))&&life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Absent,T(14)),"confirmed exit after grace");
+        Check(!life.ShouldExit(RunMode.Independent,DesktopObservation.Absent,T(20)),"independent remains running");
+        Check(!life.ShouldExit(RunMode.FollowCodex,DesktopObservation.Absent,T(25)),"switch resets observed lifecycle");
+        byte[] pe=new byte[256];System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(pe,0x5a4d);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(60),64);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(pe.AsSpan(64),0x4550);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(pe.AsSpan(88),0x20b);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(pe.AsSpan(156),2);
+        Check(DesktopImage.IsGui(new MemoryStream(pe))==true,"GUI subsystem allowed");
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(pe.AsSpan(156),3);
+        Check(DesktopImage.IsGui(new MemoryStream(pe))==false,"CLI console subsystem excluded");
+        Check(DesktopImage.IsGui(new MemoryStream(new byte[24])) is null,"uninspectable image is unknown, not an exit");
+        Console.WriteLine("PASS independent/follow Windows lifecycle, initial absent, hidden, reopen and unknown");
+    }
+
     public static int Main(string[] args)
     {
         string directory=Path.Combine(Path.GetTempPath(),"gptassistant-core-fixture-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        try{Quota();CardTriggers();Privacy();Parser();Motion(directory,args);Files(directory);Console.WriteLine($"PASS {assertions} assertions");return 0;}
+        try{RunModes();Updates(directory);PortableUpdates(directory);Quota();CardTriggers();Privacy();Parser();Motion(directory,args);Files(directory);Console.WriteLine($"PASS {assertions} assertions");return 0;}
         finally{Directory.Delete(directory,recursive:true);}
     }
 }

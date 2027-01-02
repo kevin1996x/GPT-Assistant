@@ -80,6 +80,7 @@ final class MotionPanel {
     private let stage=Stage(frame:area)
     private let panel=NSPanel(contentRect:area,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     private var anchor=PetAnchor()
+    var allowedOwners:[pid_t]?
     private var clock:MotionClock
     private var timer:Timer?
     private var current:Pose?
@@ -91,8 +92,8 @@ final class MotionPanel {
     private var redrawing=false
     private let prefs:UserDefaults
     private var now:Double {ProcessInfo.processInfo.systemUptime}
-    static func hostKey()->String? {
-        guard let hostApp=NSRunningApplication.runningApplications(withBundleIdentifier:host).first(where:{!$0.isTerminated}) else{return nil}
+    static func hostKey(owners:[pid_t]?=nil)->String? {
+        guard let hostApp=NSRunningApplication.runningApplications(withBundleIdentifier:host).first(where:{!$0.isTerminated && (owners?.contains($0.processIdentifier) ?? true)}) else{return nil}
         return "\(hostApp.processIdentifier)-\(Int(hostApp.launchDate?.timeIntervalSince1970 ?? 0))"
     }
     init?(_ launch:String,preferences:UserDefaults = .standard,allowGreeting:Bool=true) {
@@ -126,10 +127,9 @@ final class MotionPanel {
         refresh()
     }
     func restartIfNeeded(){
-        if let key=Self.hostKey(),key != launch {
-            launch=key;clock=MotionClock(clock.sheet,greet:atlas != nil)
-        }
-        refresh()
+        if let key=Self.hostKey(owners:allowedOwners),key != launch {
+            launch=key;clock=MotionClock(clock.sheet,greet:atlas != nil);refresh()
+        } else if timer==nil && clock.busy {refresh()}
     }
     func receive(_ event:Signal){
         let pending=clock.greeting
@@ -163,7 +163,7 @@ final class MotionPanel {
         guard let atlas=atlas,clock.busy else{panel.orderOut(nil);return}
         if paused && NSEvent.pressedMouseButtons & 1 == 0 {paused=false}
         var center:NSPoint?
-        if !paused,anchor.placement() != nil {center=anchor.motionCenter}
+        if !paused,anchor.placement(owners:allowedOwners) != nil {center=anchor.motionCenter}
         let t=now
         if let c=center,let previous=lastCenter,hypot(c.x-previous.x,c.y-previous.y)>2 {
             _=clock.frame(t,visible:false)
@@ -313,4 +313,59 @@ final class MotionPanel {
         try! img.representation(using:.png,properties:[:])!.write(to:directory.appendingPathComponent(profile.rawValue+"-配色.png"))
         print("PASS left and right placement, no message or pet intersection")
     }
+}
+
+// The host owns its native pet. Use our own static frame only during confirmed absence.
+@MainActor final class IndependentPet:NSImageView {
+    private var down:NSPoint?
+    private var origin=NSPoint.zero
+    private var dragged=false
+    var click:(()->Void)?
+    var moved:(()->Void)?
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
+    override var mouseDownCanMoveWindow:Bool {false}
+    func select(_ profile:PetProfile){
+        image=Atlas(profile)?.cell(Pose(row:0,column:0)) ?? Atlas()?.cell(Pose(row:0,column:0))
+    }
+    static func make(_ profile:PetProfile,origin:NSPoint?,demo:Bool)->NSPanel? {
+        guard let display=NSScreen.main?.visibleFrame else{return nil}
+        let view=IndependentPet(frame:NSRect(origin:.zero,size:sprite.size))
+        view.select(profile)
+        guard view.image != nil else{return nil}
+        let panel=NSPanel(contentRect:view.frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        panel.identifier=NSUserInterfaceItemIdentifier("independent-pet")
+        panel.isReleasedWhenClosed=false;panel.isOpaque=false;panel.backgroundColor = .clear
+        panel.hasShadow=false;panel.hidesOnDeactivate=false;panel.level = .floating
+        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle]
+        panel.contentView=view
+        let point=origin ?? NSPoint(x:display.maxX-sprite.width-16,y:display.minY+8)
+        view.place(point)
+        if demo {panel.alphaValue=0;panel.ignoresMouseEvents=true}
+        panel.orderFrontRegardless()
+        return panel
+    }
+    private func place(_ point:NSPoint) {
+        let center=NSPoint(x:point.x+bounds.midX,y:point.y+bounds.midY)
+        guard let screen=NSScreen.screens.first(where:{$0.frame.contains(center)}) ?? window?.screen ?? NSScreen.main else{return}
+        let rect=screen.visibleFrame
+        window?.setFrameOrigin(NSPoint(x:max(rect.minX,min(point.x,rect.maxX-bounds.width)),
+                                       y:max(rect.minY,min(point.y,rect.maxY-bounds.height))))
+    }
+    override func mouseDown(with event:NSEvent){
+        guard let window else{return}
+        down=window.convertPoint(toScreen:event.locationInWindow);origin=window.frame.origin;dragged=false
+    }
+    override func mouseDragged(with event:NSEvent){
+        guard let window,let down else{return}
+        let point=window.convertPoint(toScreen:event.locationInWindow)
+        let dx=point.x-down.x,dy=point.y-down.y
+        guard dragged || hypot(dx,dy)>4 else{return}
+        dragged=true;place(NSPoint(x:origin.x+dx,y:origin.y+dy));moved?()
+    }
+    override func mouseUp(with event:NSEvent){
+        guard down != nil else{return}
+        down=nil
+        if !dragged {click?()}
+    }
+    override func rightMouseUp(with event:NSEvent){menu?.popUp(positioning:nil,at:convert(event.locationInWindow,from:nil),in:self)}
 }

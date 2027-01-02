@@ -1,7 +1,7 @@
 name: macOS release validation
 on:
   push:
-    branches: [release-1.1-dev, release-1.2-dev]
+    branches: [main, release-1.3-dev, release-1.4-dev, release-1.5-dev]
     paths:
       - 'Sources/**'
       - 'Tests/**'
@@ -35,7 +35,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/build.sh --assets assets/assistant
-          app=build/private/RemielleUsage.app
+          app=build/private/RemielleUsage.app.backup
           codesign --verify --deep --strict "$app"
           test "$(lipo -archs "$app/Contents/MacOS/RemielleUsage")" = arm64
           mkdir -p "$RUNNER_TEMP/gpt-assistant-real-preview"
@@ -47,10 +47,10 @@ jobs:
           set -euo pipefail
           python3 scripts/make-demo-assets.py "$RUNNER_TEMP/gpt-assistant-icon-fixture"
           icon="$RUNNER_TEMP/gpt-assistant-icon-fixture/remielle/mask.png"
-          mv build/private/RemielleUsage.app "$RUNNER_TEMP/GPT-Assistant-public.app"
+          mv build/private/RemielleUsage.app.backup "$RUNNER_TEMP/GPT-Assistant-public.app"
           bash scripts/build.sh --assets assets/assistant --private-lumen "$icon"
-          cmp "$icon" build/private/RemielleUsage.app/Contents/Resources/lumen.png
-          codesign --verify --deep --strict build/private/RemielleUsage.app
+          cmp "$icon" build/private/RemielleUsage.app.backup/Contents/Resources/lumen.png
+          codesign --verify --deep --strict build/private/RemielleUsage.app.backup
           if bash scripts/package-macos.sh > "$RUNNER_TEMP/private-package.log" 2>&1; then
             echo 'Private icon must never be included in a public package' >&2; exit 1
           fi

@@ -39,9 +39,9 @@ enum HeadArea {
         return broad>=8 || glyphRows>=6
     }
     static func check(_ sample:CMSampleBuffer)->Bool? {
-        if let attachments=CMSampleBufferGetSampleAttachmentsArray(sample,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]],
+        guard let attachments=CMSampleBufferGetSampleAttachmentsArray(sample,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]],
            let status=attachments.first?[.status] as? Int,
-           status != SCFrameStatus.complete.rawValue && status != SCFrameStatus.started.rawValue {return nil}
+           status == SCFrameStatus.complete.rawValue || status == SCFrameStatus.started.rawValue else{return nil}
         guard let buffer=sample.imageBuffer,CVPixelBufferGetPixelFormatType(buffer)==kCVPixelFormatType_32BGRA,
               CVPixelBufferLockBaseAddress(buffer,.readOnly)==kCVReturnSuccess else{return nil}
         defer{CVPixelBufferUnlockBaseAddress(buffer,.readOnly)}
@@ -56,25 +56,26 @@ enum HeadArea {
 final class HeadProbe:NSObject,SCStreamOutput,SCStreamDelegate {
     private var stream:SCStream?
     private var generation=0
-    private var last:Bool?
-    private var update:((Bool?)->Void)?
+    private var update:((NativeHeadFrame)->Void)?
     private(set) var target:CGWindowID?
+    private(set) var targetOwner:pid_t?
     func stop(){
         generation+=1
         let old=stream
-        stream=nil;target=nil;last=nil;update=nil
+        stream=nil;target=nil;targetOwner=nil;update=nil
         old?.stopCapture(completionHandler:{_ in})
     }
-    func begin(id:CGWindowID,host:String,update:@escaping(Bool?)->Void) {
+    func begin(id:CGWindowID,host:String,owner:pid_t,update:@escaping(NativeHeadFrame)->Void) {
         stop()
-        guard CGPreflightScreenCaptureAccess() else{update(nil);return}
+        guard CGPreflightScreenCaptureAccess() else{update(.sample(nil));return}
         let token=generation
-        target=id;self.update=update
+        target=id;targetOwner=owner;self.update=update
         SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true){[weak self] content,_ in
             DispatchQueue.main.async {
                 guard let self=self,self.generation==token else{return}
                 guard let window=content?.windows.first(where:{$0.windowID==id}),
                       window.owningApplication?.bundleIdentifier==host,
+                      window.owningApplication?.processID==owner,
                       window.isOnScreen,window.windowLayer==NSWindow.Level.floating.rawValue,
                       abs(window.frame.width-1138)<2,window.frame.height>1500 else{
                     self.fail();return
@@ -86,7 +87,7 @@ final class HeadProbe:NSObject,SCStreamOutput,SCStreamDelegate {
     private func fail(){
         let callback=update
         stop()
-        callback?(nil)
+        callback?(.sample(nil))
     }
     private func start(_ window:SCWindow){
         let filter=SCContentFilter(desktopIndependentWindow:window)
@@ -122,9 +123,12 @@ final class HeadProbe:NSObject,SCStreamOutput,SCStreamDelegate {
         }
     }
     func stream(_ source:SCStream,didOutputSampleBuffer sampleBuffer:CMSampleBuffer,of type:SCStreamOutputType){
-        guard type == .screen,stream===source,let visible=HeadArea.check(sampleBuffer),
-              visible != last else{return}
-        last=visible
-        update?(visible)
+        guard type == .screen,stream===source else{return}
+        // SCK's idle status is liveness for unchanged content. Forward it
+        // only from this exact active stream; the observation gate requires
+        // a continuous, previously verified alpha sample for the same target.
+        if let attachments=CMSampleBufferGetSampleAttachmentsArray(sampleBuffer,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]],
+           attachments.first?[.status] as? Int == SCFrameStatus.idle.rawValue {update?(.idle);return}
+        update?(.sample(HeadArea.check(sampleBuffer)))
     }
 }

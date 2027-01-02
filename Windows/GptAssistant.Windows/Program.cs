@@ -29,7 +29,7 @@ internal static class Program
     }
 }
 
-internal sealed class AppController : IDisposable
+internal sealed partial class AppController : IDisposable
 {
     private readonly Application _app;
     private readonly Forms.NotifyIcon _tray;
@@ -71,7 +71,7 @@ internal sealed class AppController : IDisposable
         _settings = AppSettings.Load();
         _cardTriggers = new CardTriggerPolicy(_settings.CardTriggers, MonotonicNow);
         _floating = new FloatingPet(() => TriggerCard(CardTrigger.PetClick));
-        _tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "GPT Assistant", Visible = true };
+        _tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "RemiMate", Visible = true };
         _tray.MouseClick += (_, e) =>
         {
             if (e.Button == Forms.MouseButtons.Left)
@@ -87,6 +87,7 @@ internal sealed class AppController : IDisposable
         _motion?.Reset(greet: _settings.Floating);
         ConfigureMouse();
         _pulse.Start();
+        ConfigureReleaseFeatures();
     }
 
     private void Persist()
@@ -98,7 +99,7 @@ internal sealed class AppController : IDisposable
     private bool Confirm(string message)
     {
         _modalDepth++;
-        try { return MessageBox.Show(message, "GPT Assistant · 隐私与功能授权", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) == MessageBoxResult.Yes; }
+        try { return MessageBox.Show(message, "RemiMate · 隐私与功能授权", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) == MessageBoxResult.Yes; }
         finally { _modalDepth--; ExtendVisibleCard(); }
     }
 
@@ -140,7 +141,7 @@ internal sealed class AppController : IDisposable
     private void Notify(string text)
     {
         _status = text;
-        _tray.ShowBalloonTip(3000, "GPT Assistant", text, Forms.ToolTipIcon.Info);
+        _tray.ShowBalloonTip(3000, "RemiMate", text, Forms.ToolTipIcon.Info);
         if (_card.IsVisible) RefreshCard();
     }
 
@@ -217,8 +218,16 @@ internal sealed class AppController : IDisposable
         Add("窗口局部屏幕采样", ToggleScreen, true, _settings.Privacy.Screen, group: advanced);
         menu.Items.Add(advanced);
         menu.Items.Add(new Forms.ToolStripSeparator());
+        var runtime=new Forms.ToolStripMenuItem("运行方式");
+        Add("独立运行",()=>SelectRunMode(RunMode.Independent),true,!Following,group:runtime);
+        Add("随 Codex 退出",()=>SelectRunMode(RunMode.FollowCodex),true,Following,group:runtime);
+        menu.Items.Add(runtime);
+        var updates=new Forms.ToolStripMenuItem("软件更新");
+        Add(UpdateMenuLabel(),()=>CheckUpdate(true),enabled:_downloadRequest is null,group:updates);
+        Add("自动检查更新",ToggleAutomaticUpdates,true,_settings.AutoCheckUpdates,group:updates);
+        menu.Items.Add(updates);
         Add("登录时启动（仅当前用户）", ToggleStartup, true, StartupPreference.Enabled());
-        Add("退出 GPT Assistant", () => _app.Shutdown());
+        Add("退出 RemiMate", () => _app.Shutdown());
         _tray.ContextMenuStrip = menu;
         old?.Dispose();
         BuildCardMenu(_card);
@@ -282,6 +291,14 @@ internal sealed class AppController : IDisposable
         Add("窗口局部屏幕采样", ToggleScreen, true, _settings.Privacy.Screen, group: advanced);
         Add("清除原生桌宠校准", ClearTarget, group: advanced, enabled: _target is not null);
         menu.Items.Add(advanced);
+        var runtime=new MenuItem {Header="运行方式"};
+        Add("独立运行",()=>SelectRunMode(RunMode.Independent),true,!Following,group:runtime);
+        Add("随 Codex 退出",()=>SelectRunMode(RunMode.FollowCodex),true,Following,group:runtime);
+        menu.Items.Add(runtime);
+        var updates=new MenuItem {Header="软件更新"};
+        Add(UpdateMenuLabel(),()=>CheckUpdate(true),group:updates,enabled:_downloadRequest is null);
+        Add("自动检查更新",ToggleAutomaticUpdates,true,_settings.AutoCheckUpdates,group:updates);
+        menu.Items.Add(updates);
         Add("关闭用量卡", () => _card.Hide());
         Add("退出", () => _app.Shutdown());
         element.ContextMenu = menu;
@@ -522,8 +539,11 @@ internal sealed class AppController : IDisposable
     private void ToggleStartup()
     {
         bool enabled = !StartupPreference.Enabled();
-        if (enabled && !Confirm("将当前 GPT Assistant 程序路径注册到当前用户的登录启动项（无需管理员权限）。可随时关闭，是否开启？")) return;
-        if (!StartupPreference.Set(enabled)) Notify("无法更新启动项；可能已有其他版本");
+        string? previous=enabled?StartupPreference.PreviousOwnCommand():null;
+        if(enabled&&!Confirm(previous is null?"将当前 RemiMate 程序路径注册到当前用户的登录启动项（无需管理员权限）。可随时关闭，是否开启？":
+            "登录启动目前指向旧版：\n"+previous+"\n是否明确替换为当前新版路径？"))return;
+        if(!StartupPreference.Set(enabled,previous))Notify("无法更新启动项；未改动其他路径。");
+        else if(previous is not null)Notify("登录启动已切换到当前新版。");
         BuildMenus();
     }
 
@@ -535,8 +555,7 @@ internal sealed class AppController : IDisposable
         {
             _hideAt=MonotonicNow+TimeSpan.FromSeconds(5);
             RefreshCard();
-            if(!_card.IsVisible)_card.Show();
-            PositionCard();
+            PositionCard(showIfSafe:true);
         }
         if(decision.Refresh)
         {
@@ -546,7 +565,7 @@ internal sealed class AppController : IDisposable
         }
     }
 
-    private void PositionCard()
+    private void PositionCard(bool showIfSafe=false)
     {
         PixelRect? pet = FloatingVisible ? _floating.Bounds : _useNative ? _pet : null;
         IntPtr monitor;
@@ -556,9 +575,14 @@ internal sealed class AppController : IDisposable
             monitor = Native.GetCursorPos(out var point) ? Native.MonitorFromPoint(point, 2) : Native.MonitorFromPoint(new Native.Point(0,0), 2);
         double scale = Native.Scale(monitor);
         bool occupied = _useNative && (pet is not PixelRect actual || !_settings.Privacy.Screen || _target?.HeadOccupied(actual) != false);
-        var placement = PlacementPolicy.Place(Native.WorkArea(monitor), pet, (int)Math.Round(QuotaCard.CardWidth * scale),
-            (int)Math.Round(QuotaCard.CardHeight * scale), occupied, (int)Math.Round(10 * scale));
-        _card.Place(placement);
+        var work=Native.WorkArea(monitor);
+        int width=(int)Math.Round(QuotaCard.CardWidth*scale),height=(int)Math.Round(QuotaCard.CardHeight*scale),margin=(int)Math.Round(10*scale);
+        PixelRect? placement=_useNative&&pet is PixelRect anchor
+            ?PlacementPolicy.PlaceAvoidingProbe(work,anchor,width,height,occupied,margin)
+            :PlacementPolicy.Place(work,pet,width,height,occupied,margin);
+        if(placement is not PixelRect safe){_card.Hide();return;}
+        if(showIfSafe&&!_card.IsVisible)_card.Show();
+        _card.Place(safe);
     }
 
     private void RefreshCard()
@@ -577,6 +601,7 @@ internal sealed class AppController : IDisposable
     private void Tick()
     {
         if (_disposed) return;
+        if(_releaseMenuDirty&&!MenuOpen){_releaseMenuDirty=false;BuildMenus();}
         var now = DateTimeOffset.Now;
         var monotonic=MonotonicNow;
         if (!_calibrating && monotonic - _lastPosition >= TimeSpan.FromMilliseconds(350))
@@ -638,6 +663,7 @@ internal sealed class AppController : IDisposable
     {
         if (_disposed) return;
         _disposed = true; _pulse.Stop(); _calibrationTimer.Stop();
+        StopReleaseFeatures();
         _sessions?.Dispose(); _online.Cancel(); _online.Dispose();
         _mouse?.Dispose(); _target?.Dispose();
         try { _card.Close(); } catch (InvalidOperationException) { }
@@ -663,6 +689,44 @@ internal static class SelfTest
         // or session operations. STA WPF controls are built but not displayed.
         try
         {
+            // Isolated temp-only preflight of this exact executable; no query,
+            // execution of archive contents, user settings or registry access.
+            string updateSafetyResult;
+            string updateFixture=Directory.CreateTempSubdirectory("RemiMate-update-safety-").FullName;
+            try
+            {
+                string zipPath=Path.Combine(updateFixture,"manual-preflight.zip");
+                string currentExe=Environment.ProcessPath??throw new InvalidOperationException("self-test main executable unavailable");
+                using(var archive=System.IO.Compression.ZipFile.Open(zipPath,System.IO.Compression.ZipArchiveMode.Create))
+                    System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(archive,currentExe,"GptAssistant.Windows.exe");
+                var version=typeof(Program).Assembly.GetName().Version!;
+                PortableUpdate.ValidateManualArchive(zipPath,new ReleaseVersion(version.Major,version.Minor,Math.Max(0,version.Build)),WindowsUpdateTrust.Platform);
+                if(Directory.EnumerateFiles(updateFixture).Any(f=>!string.Equals(f,zipPath,StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("PE inspection must leave no temp binary");
+                var drive=new DriveInfo(Path.GetPathRoot(updateFixture)!);
+                if(string.Equals(drive.DriveFormat,"NTFS",StringComparison.OrdinalIgnoreCase))
+                {
+                    byte[] before=System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(zipPath));
+                    if(!WindowsUpdateTrust.TryMarkInternetZone(zipPath)||!WindowsUpdateTrust.HasInternetZone(zipPath)||
+                        !WindowsUpdateTrust.TryMarkInternetZone(zipPath)||
+                        !before.SequenceEqual(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(zipPath))))
+                        throw new InvalidOperationException("NTFS internet zone mark/readback or ZIP integrity");
+                    // Existing different/restricted markers are never overwritten.
+                    string restricted=Path.Combine(updateFixture,"restricted.zip");File.Copy(zipPath,restricted);
+                    File.WriteAllText(restricted+":Zone.Identifier","[ZoneTransfer]\r\nZoneId=4\r\n");
+                    if(WindowsUpdateTrust.TryMarkInternetZone(restricted)||
+                        !File.ReadAllText(restricted+":Zone.Identifier").Contains("ZoneId=4"))
+                        throw new InvalidOperationException("restricted internet zone must not be downgraded");
+                    updateSafetyResult="PASS native NTFS Internet Zone.Identifier readback, unchanged ZIP hash, Zone4 protection and manual PE preflight";
+                    Console.WriteLine(updateSafetyResult);
+                }
+                else
+                {
+                    updateSafetyResult="PASS manual PE preflight; SKIP native ADS test (temporary storage not NTFS)";
+                    Console.WriteLine(updateSafetyResult);
+                }
+            }
+            finally{Directory.Delete(updateFixture,true);}
             var work = new PixelRect(-1920, 0, 0, 1040);
             var pet = new PixelRect(-180, 860, -40, 1012);
             foreach (bool occupied in new[] { true, false })
@@ -684,9 +748,36 @@ internal static class SelfTest
                         throw new InvalidOperationException("avoidable overlap");
                 }
             }
+            var head=PlacementPolicy.PlaceAvoidingProbe(work,pet,326,218,false,10);
+            if(head is not PixelRect headRect||headRect.Intersects(PlacementPolicy.HeadProbe(pet))||headRect.Intersects(pet))
+                throw new InvalidOperationException("head placement must not cover own sampling strip");
+            for(int i=0;i<100;i++)
+            {
+                bool selfOccupied=headRect.Intersects(PlacementPolicy.HeadProbe(pet));
+                if(PlacementPolicy.PlaceAvoidingProbe(work,pet,326,218,selfOccupied,10)!=head)
+                    throw new InvalidOperationException("head placement feedback");
+            }
+            var side=PlacementPolicy.PlaceAvoidingProbe(work,pet,326,218,true,10);
+            if(side is PixelRect sideRect&&(sideRect.Intersects(pet)||sideRect.Intersects(PlacementPolicy.HeadProbe(pet))))
+                throw new InvalidOperationException("true obstruction remains safe");
+            if(PlacementPolicy.PlaceAvoidingProbe(new PixelRect(0,0,200,180),new PixelRect(20,20,180,160),326,218,false,10)!=null)
+                throw new InvalidOperationException("too small safe screen must not overlap pet");
+            var oldStartup=@"""C:\Old\GptAssistant.Windows.exe""";
+            var newStartup=@"""C:\New\GptAssistant.Windows.exe""";
+            if(!StartupPreference.IsOwnOtherCommand(oldStartup,newStartup)||
+                StartupPreference.IsOwnOtherCommand(newStartup,newStartup)||
+                StartupPreference.IsOwnOtherCommand(oldStartup+" --argument",newStartup)||
+                StartupPreference.IsOwnOtherCommand(@"""\\network\share\GptAssistant.Windows.exe""",newStartup)||
+                StartupPreference.IsOwnOtherCommand(@"""C:\Other\foreign.exe""",newStartup))
+                throw new InvalidOperationException("explicit startup migration exact own path only");
             // Missing legacy JSON fields preserve the three independently configurable defaults.
             var legacy=System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{}");
-            if(legacy?.CardTriggers!=new CardTriggerSettings())throw new InvalidOperationException("legacy card trigger defaults");
+            if(legacy?.CardTriggers!=new CardTriggerSettings()||legacy.RuntimeMode!=RunMode.Independent||legacy.AutoCheckUpdates||legacy.LastUpdateCheckUnix!=0)
+                throw new InvalidOperationException("legacy independent/update-off/card trigger defaults");
+            var runtimePreference=new AppSettings{RuntimeMode=RunMode.FollowCodex,AutoCheckUpdates=true,LastUpdateCheckUnix=123};
+            var decoded=System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(runtimePreference));
+            if(decoded?.RuntimeMode!=RunMode.FollowCodex||!decoded.AutoCheckUpdates||decoded.LastUpdateCheckUnix!=123||decoded.Privacy.Online||decoded.Privacy.Sessions)
+                throw new InvalidOperationException("independent release preferences do not broaden privacy");
             var changed=new AppSettings { CardTriggers=new CardTriggerSettings(false,true,true,30) };
             if(System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(changed))?.CardTriggers!=changed.CardTriggers)
                 throw new InvalidOperationException("independent card trigger settings round trip");
@@ -743,6 +834,7 @@ internal static class SelfTest
                 if (art.Frame(new MotionPose(3,1), TimeSpan.FromMilliseconds(350)) is null) throw new InvalidOperationException("wave");
                 art.SetHitFrame(null);
             }
+            if(previewDir is not null)File.WriteAllText(Path.Combine(previewDir,"update-safety.txt"),updateSafetyResult+"\n");
             // Construct but never initialize/show an HWND for the fallback.
             var floating = new FloatingPet(() => throw new InvalidOperationException("unexpected callback"));
             floating.Close();

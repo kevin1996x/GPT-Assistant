@@ -1,6 +1,6 @@
-# GPT Assistant for Windows 1.1.0
+# RemiMate for Windows 1.3.0
 
-这是 GPT Assistant 的独立 Windows 1.1.0 版。1.0.0 核心功能已在 Windows x64 和 Microsoft Store Codex 实机验收；ARM64 已通过 Windows CI，实体设备尚未实测；保留源码与 CI，本版只提供 Windows x64 预编译包。Windows 10/11 为构建目标，不作所有设备的兼容保证。Windows 原生客户端可能存在自定义宠物加载问题（见 Codex 上游 [#20730](https://github.com/openai/codex/issues/20730) 与 [#33220](https://github.com/openai/codex/issues/33220)）；本项目不修改宿主，也不声称修复上游问题。
+这是 RemiMate 的独立 Windows 1.3.0 版（原 GPT Assistant）。1.0.0 核心功能已在 Windows x64 和 Microsoft Store Codex 实机验收；ARM64 已通过 Windows CI，实体设备尚未实测；保留源码与 CI，本版只提供 Windows x64 预编译包。Windows 10/11 为构建目标，不作所有设备的兼容保证。Windows 原生客户端可能存在自定义宠物加载问题（见 Codex 上游 [#20730](https://github.com/openai/codex/issues/20730) 与 [#33220](https://github.com/openai/codex/issues/33220)）；本项目不修改宿主，也不声称修复上游问题。
 
 ## 使用
 
@@ -45,3 +45,10 @@ Windows hosted CI 验证编译、合成核心回归和离线应用自检。实�
 - 权限默认关闭及撤销后的行为、退出无残留、自启动、安装和卸载。
 
 验收结果和范围见 [VALIDATION.md](docs/VALIDATION.md)。
+
+## 1.3 软件更新与运行方式 / Update and run mode
+
+- 默认独立运行；可选择随官方已核验 Codex 桌面进程退出，未检测到或无法核验时保持运行，不把 CLI 当桌面客户端。
+- 右键「软件更新」手动检查，或明确授权每日检查 GitHub 官方稳定版。检查不上传账号、额度或会话。
+- 只有预置可信发行 P-256 公钥并完成发布签名后才允许验签下载。已预置发行方确认的公开 P-256 验签密钥；未来发布须提供匹配签名及清单，验签失败不下载。仅打开通过安全 ZIP 路径/类型、主程序版本与架构校验并写入验证 Windows Internet Zone.Identifier 标记后的 ZIP；安全检查失败不打开。已验签包由用户手动安装；不自动运行安装程序，不绕过 Authenticode、SmartScreen 或 UAC。保留完整旧版目录及原用户设置便于手动回滚。若原登录启动仍指向旧目录，从新版右键再次启用并明确确认替换旧路径；不会静默更改注册表。
+- The default run mode is independent; linking to Codex exit requires a verified desktop process. Update checks are manual or opt-in daily. The owner-provisioned pinned release public key authenticates signed manifests. Invalid/missing signatures prevent package downloads. Unsafe ZIP paths, wrong main PE identity, or failed Internet Zone.Identifier verification prevent opening the ZIP. Installation remains user-controlled, with no bypass of Windows trust prompts.

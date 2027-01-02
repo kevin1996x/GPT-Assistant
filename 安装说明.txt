@@ -1,4 +1,4 @@
-GPT Assistant
+RemiMate（原 GPT Assistant）
 
 安装或升级：解压后双击 install.command。
 如果 Codex 尚未打开，请先打开，再按需双击 scripts/show-card.command。

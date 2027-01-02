@@ -1,4 +1,4 @@
-# GPT Assistant
+# RemiMate
 
 一个独立的 macOS / Windows Codex 桌宠辅助工具：在桌宠旁查看额度、任务状态和动画联动。源码与角色素材分开管理；无需修改 Codex/ChatGPT 客户端。
 
@@ -24,13 +24,28 @@
 
 <sub>每个角色展示一个原有动作的短循环，搭配明暗主题用量卡片；额度和时间均为模拟数据，非真实账号录屏。素材使用限制见 <a href="NOTICE.md">来源与许可声明</a>。</sub>
 
+## 1.3.0 发布候选（尚未发行）
+
+**新名称 RemiMate**（原 GPT Assistant / RemielleUsage）。macOS 的 Finder/应用列表和「关于」使用新显示名称，Windows 托盘、对话框及应用产品名称同步更新。为了兼容 1.2 升级，现有 GitHub 仓库、发行包名称、安装路径、程序内部标识和设置位置保持不变，不需要手动重命名应用。
+
+右键用量卡 → 软件更新，可手动检查或同意每日自动检查 GitHub 正式版。发布验签公钥已配置，发现新版后可选择验签下载、打开 ZIP，再双击 install.command 安装（保留设置、自动备份旧版）。Windows x64 同样支持验签下载，退出旧版后手动解压新 ZIP 并运行新程序（保留原设置）。两个平台均不自动安装或绕过系统安全确认；Windows 发行包不包含独立更新进程。详见 [更新签名及安装说明](docs/UPDATE-SIGNING.md)。升级时保留本机自定义流明图标，不纳入公开包。
+
+## 运行方式
+
+右键用量卡（Windows 也可右键浮动桌宠或托盘）→「运行方式」选择：
+
+- **随 Codex 运行**：仅在经核验的官方桌面 Codex 真正退出后，RemiMate 才随之退出。隐藏、关闭小窗口、最小化、CLI 命令执行不会被当作桌面端退出；无法核验身份时保留运行并提示。
+- **独立运行**：Codex 关闭后助手仍运行。Windows 保留独立桌宠/托盘；macOS 原生桌宠由 Codex 提供，宿主关闭时保留 RemiMate 菜单栏入口，可手动查看用量卡，重新打开 Codex 后恢复原生桌宠状态联动。
+
+两个模式互斥，分别保留旧版默认（macOS 随 Codex、Windows 独立）。只控制助手生命周期，不改变任务状态、用量卡触发方式和已选数据授权。Mac 沿用原有 launchd WatchPaths（Codex 数据目录变化触发，不保证每次打开都自动唤醒；未出现可手动恢复），独立模式也可双击已安装应用或运行显示卡片/恢复命令；Windows 随 Codex 退出后，下一次打开 Codex 时须手动启动助手（原已启用的登录启动设置不变）。不新增开机启动、常驻保活或后台自启动服务。
+
 ## 功能
 
 - 两档额度卡片：5 小时及 7 天余量、倒计时、当地重置时刻、独立配色、重置预估和失败退避。
 - 本地任务联动：工作、检查、等待确认、完成、取消等状态；在授权本地任务状态后自动联动；小蕾米与小白两类卡片风格，小白 A/B/C 的动画仍可精确匹配。
 - 自选用量卡弹出方式：任务完成、点击桌宠、按时间间隔，可独立开启、同时选择。支持 5 秒自动关闭及自动避让。
 - 可选联网查询：通过本机官方签名 Codex CLI 的只读额度接口获取账户数据，不发起 AI 任务或消耗重置次数。
-- 联网额度、本地任务状态和消息避让独立授权、默认关闭；点击联动在对应触发项中授权。
+- 联网额度、本地任务状态和消息避让独立授权、默认关闭；点击联动在对应触发项中授权。Mac 启用消息避让时，系统录屏授权未生效、捕获帧缺失/过期、窗口切换等不确定情况均采用保守侧边或安全位置，只有确认当前窗口无头顶消息才回到顶部；同一设置项会提示待系统授权。
 
 ## 系统兼容性
 
@@ -44,8 +59,8 @@ Windows 可独立显示助手，不依赖 Codex 原生宠物加载。可选的�
 
 前往 [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest)：
 
-- `GPT-Assistant-1.2.0-macOS-arm64.zip`：Mac 辅助程序及四角色图集，包含可选原生桌宠目录。
-- `GPT-Assistant-1.2.0-win-x64.zip`：Windows x64 独立程序（Intel / AMD）。
+- `GPT-Assistant-1.3.0-macOS-arm64.zip`：Mac 辅助程序及四角色图集，包含可选原生桌宠目录。
+- `GPT-Assistant-1.3.0-win-x64.zip`：Windows x64 独立程序（Intel / AMD）。
 - `remielle-codex-v2.zip`、`xiaobai-a.zip`、`xiaobai-b.zip`、`xiaobai-c.zip`：四款 Codex v2 原生桌宠资源。
 - `SHA256SUMS.txt`：下载完整性校验。
 
@@ -120,7 +135,7 @@ Windows 开发者签名（Authenticode）尚未配置；只从本仓库 Release 
 
 **原创代码：** [PolyForm Noncommercial License 1.0.0](LICENSE)，允许遵照条款非商业使用、修改和共享；商业用途需另行授权。它是非商业源码许可，不是 MIT，也不覆盖第三方素材。
 
-**开发灵感与致谢：** 小蕾米桌宠辅助功能的开发想法来自 [HanaAyane / remielle-codex-pet](https://github.com/HanaAyane/remielle-codex-pet)。感谢原作者的桌宠创意与资源整理。GPT Assistant 并非该仓库的代码分叉；额度查询、任务状态联动、AppKit 气泡、鼠标交互、权限控制等辅助功能和程序代码均独立重新开发。两者遵循共同的 Codex v2 桌宠资源格式，不意味着继承其软件代码。
+**开发灵感与致谢：** 小蕾米桌宠辅助功能的开发想法来自 [HanaAyane / remielle-codex-pet](https://github.com/HanaAyane/remielle-codex-pet)。感谢原作者的桌宠创意与资源整理。RemiMate（原 GPT Assistant）并非该仓库的代码分叉；额度查询、任务状态联动、AppKit 气泡、鼠标交互、权限控制等辅助功能和程序代码均独立重新开发。两者遵循共同的 Codex v2 桌宠资源格式，不意味着继承其软件代码。
 
 **小蕾米素材来源：** 参考 [HanaAyane / 小蕾米](https://github.com/HanaAyane/remielle-codex-pet)；上游动作来自米哈游 HTML 活动页面的 GIF，经整理、逐帧编辑及 AI 辅助重绘而形成衍生图集。原始素材、角色及视觉权利归米哈游及相关权利人；AI 重绘不转移这些权利。请遵守上游 [素材使用说明](https://github.com/HanaAyane/remielle-codex-pet/blob/main/ASSET-USAGE.md) 与 [版权声明](https://github.com/HanaAyane/remielle-codex-pet/blob/main/NOTICE.md)。素材仅供非商业学习、展示及同人交流；禁止商业使用，须保留来源及原权利人声明。
 

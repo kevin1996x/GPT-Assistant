@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import struct
+import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LABEL = "local.remielle.usage"
@@ -75,7 +77,24 @@ elif name=="launchctl":
         state["running"]=True; write()
     else: sys.exit(2)
 elif name=="osascript": print(os.environ.get("FIXTURE_HOST","running"))
-elif name=="pgrep": sys.exit(0 if state.get("running") or state.get("foreign_process") else 1)
+elif name=="defaults":
+    try:
+        p=pathlib.Path(os.environ["HOME"])/"Library/Preferences/local.remielle.usage.plist"
+        print(plistlib.loads(p.read_bytes())[args[-1]])
+    except (KeyError,FileNotFoundError): sys.exit(1)
+elif name=="pgrep":
+    processes=state.get("manual_processes",[])
+    for proc in processes: print(proc["pid"])
+    sys.exit(0 if state.get("running") or state.get("foreign_process") or processes else 1)
+elif name=="ps":
+    pid=int(args[args.index("-p")+1]); field=args[args.index("-o")+1].rstrip("=")
+    proc=next((p for p in state.get("manual_processes",[]) if p["pid"]==pid),None)
+    if proc is None: sys.exit(1)
+    print(proc[field])
+elif name=="kill":
+    if args[0]!="-TERM": sys.exit(2)
+    pid=int(args[1]); event("term:"+str(pid))
+    state["manual_processes"]=[p for p in state.get("manual_processes",[]) if p["pid"]!=pid]; write()
 elif name=="sleep": pass
 else: sys.exit(2)
 '''
@@ -102,7 +121,7 @@ class Fixture:
         self.pet.write_text("unrelated-pet")
         self.app = self.pkg / "RemielleUsage.app"
         self.make_app(self.app, "25", "1.1.0")
-        for native in ("plutil", "codesign", "ditto", "launchctl", "osascript", "pgrep", "sleep"):
+        for native in ("plutil", "codesign", "ditto", "launchctl", "osascript", "pgrep", "sleep", "defaults", "ps", "kill"):
             shim = self.tools / native
             shim.write_text(SHIM)
             shim.chmod(0o755)
@@ -110,7 +129,7 @@ class Fixture:
         self.set_state(self.initial_state)
         for name in ("install.sh", "show-card.command", "resume.command"):
             source = (ROOT / "scripts" / name).read_text()
-            for native in ("plutil", "codesign", "ditto", "launchctl", "osascript", "pgrep", "sleep"):
+            for native in ("plutil", "codesign", "ditto", "launchctl", "osascript", "pgrep", "sleep", "defaults", "ps", "kill"):
                 for prefix in ("/usr/bin/", "/bin/"):
                     source = source.replace(prefix + native, str(self.tools / native))
             self.pkg.joinpath("scripts", name).write_text(source)
@@ -162,7 +181,7 @@ class Fixture:
         return plistlib.loads((app or self.dest).joinpath("Contents/Info.plist").read_bytes())["CFBundleVersion"]
 
     def backups(self):
-        return list((self.home / "Applications").glob("GPT Assistant Backups/*/RemielleUsage.app"))
+        return list((self.home / "Library/Application Support/GPT Assistant/Backups").glob("*/RemielleUsage.app.backup"))
 
 
 class InstallerTests(unittest.TestCase):
@@ -177,6 +196,26 @@ class InstallerTests(unittest.TestCase):
 
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_upgrade_stops_exact_installed_manual_duplicate(self):
+        self.f.make_old()
+        state=self.f.get_state(); state["manual_processes"]=[{"pid":12345,"comm":str(self.f.dest/"Contents/MacOS/RemielleUsage"),"uid":os.getuid(),"lstart":"Sat Jan  2 12:00:00 2027"}]
+        self.f.set_state(state)
+        self.assert_success(self.f.run())
+        self.assertEqual(self.f.events(),["bootout","term:12345","bootstrap","kickstart","show-card"])
+        self.assertEqual(self.f.build(),"25")
+        self.assert_preserved()
+
+    def test_upgrade_never_stops_foreign_same_name(self):
+        self.f.make_old()
+        state=self.f.get_state(); state["manual_processes"]=[{"pid":12345,"comm":"/foreign/RemielleUsage","uid":os.getuid(),"lstart":"Sat Jan  2 12:00:00 2027"}]
+        self.f.set_state(state)
+        result=self.f.run()
+        self.assertNotEqual(result.returncode,0,result.stdout)
+        self.assertIn("Helper is still running",result.stdout)
+        self.assertFalse(any(e.startswith("term:") for e in self.f.events()))
+        self.assertEqual(self.f.build(),"24")
+        self.assert_preserved()
 
     def test_one_click_first_install_running_host_opens_card(self):
         self.assert_success(self.f.run())
@@ -193,6 +232,34 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.f.events(), ["bootstrap"])
         self.assert_preserved()
 
+    def test_archived_dev_bundle_can_install_to_original_path(self):
+        archived=self.f.pkg/"build/private/RemielleUsage.app.backup"
+        archived.parent.mkdir(parents=True)
+        self.f.app.rename(archived)
+        self.assert_success(self.f.run())
+        self.assertEqual(self.f.build(),"25")
+        self.assertTrue(archived.is_dir())
+        self.assertFalse((self.f.home/"Applications/RemiMate.app").exists())
+        self.assert_preserved()
+
+    def test_independent_mode_starts_without_host_and_shows_card(self):
+        prefs=plistlib.loads(self.f.prefs.read_bytes());prefs["runMode.v1"]="independent"
+        self.f.prefs.write_bytes(plistlib.dumps(prefs));self.f.pref_bytes=self.f.prefs.read_bytes()
+        self.assert_success(self.f.run(host="closed"))
+        self.assertEqual(self.f.events(),["bootstrap","kickstart","show-card"])
+        self.assert_success(self.f.show_card(host="closed"))
+        self.assertTrue(self.f.get_state()["running"])
+        self.assert_preserved()
+
+    def test_independent_mode_upgrade_preserves_pause(self):
+        self.f.make_old(disabled=True)
+        prefs=plistlib.loads(self.f.prefs.read_bytes());prefs["runMode.v1"]="independent"
+        self.f.prefs.write_bytes(plistlib.dumps(prefs));self.f.pref_bytes=self.f.prefs.read_bytes()
+        self.assert_success(self.f.run(host="closed"))
+        self.assertTrue(self.f.disabled.exists())
+        self.assertEqual(self.f.events(),[])
+        self.assert_preserved()
+
     def test_one_click_upgrade_keeps_original_backup_and_settings(self):
         self.f.make_old()
         self.assert_success(self.f.run())
@@ -204,6 +271,110 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.f.events(), ["bootout", "bootstrap", "kickstart", "show-card"])
         self.assert_preserved()
 
+    @staticmethod
+    def write_lumen(app, shade):
+        dest = app / "Contents/Resources/lumen.png"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        def chunk(kind, data):
+            return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data))
+        payload = b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,6,0,0,0))
+        payload += chunk(b"IDAT",zlib.compress(bytes([0,shade,0,0,255])))+chunk(b"IEND",b"")
+        dest.write_bytes(payload)
+        return payload
+
+    def configure_legacy_lumen(self, old_shade=30, new_shade=60):
+        self.f.make_old(build="27")
+        self.f.make_app(self.f.dest,"27","1.2.0")
+        self.f.make_app(self.f.app,"28","1.3.0")
+        old = self.write_lumen(self.f.dest,old_shade)
+        new = self.write_lumen(self.f.app,new_shade)
+        local = self.f.home / "Library/Application Support/GPT Assistant/Local Artwork/lumen.png"
+        return old,new,local
+
+    def test_legacy_private_lumen_migrates_without_mutating_new_bundle(self):
+        old,new,local = self.configure_legacy_lumen()
+        self.assert_success(self.f.run())
+        self.assertEqual(local.read_bytes(),old)
+        self.assertEqual(local.stat().st_mode & 0o777,0o600)
+        self.assertEqual((self.f.dest/"Contents/Resources/lumen.png").read_bytes(),new)
+        self.assert_preserved()
+        self.assertEqual(self.f.build(),"28")
+
+    def test_matching_public_lumen_does_not_create_private_override(self):
+        _,_,local = self.configure_legacy_lumen(old_shade=30,new_shade=30)
+        self.assert_success(self.f.run())
+        self.assertFalse(local.exists())
+        self.assert_preserved()
+
+    def test_local_artwork_directory_symlink_refused_before_stopping(self):
+        old,new,local = self.configure_legacy_lumen()
+        other = self.f.home/"unrelated"
+        other.mkdir()
+        local.parent.parent.mkdir(parents=True)
+        local.parent.symlink_to(other,target_is_directory=True)
+        result=self.f.run()
+        self.assertNotEqual(result.returncode,0,result.stdout)
+        self.assertEqual(self.f.build(),"27")
+        self.assertEqual(self.f.events(),[])
+        self.assertEqual(list(other.iterdir()),[])
+        self.assert_preserved()
+
+    def test_brand_upgrade_preserves_install_path_launch_rule_and_preferences(self):
+        self.f.make_old(build="27")
+        self.f.make_app(self.f.dest,"27","1.2.0")
+        self.f.make_app(self.f.app,"28","1.3.0")
+        info=self.f.app/"Contents/Info.plist";fields=plistlib.loads(info.read_bytes())
+        fields.update(CFBundleName="RemielleUsage",CFBundleDisplayName="RemielleUsage",CFBundleDevelopmentRegion="en")
+        info.write_bytes(plistlib.dumps(fields))
+        localization=self.f.app/"Contents/Resources/en.lproj/InfoPlist.strings"
+        localization.parent.mkdir(parents=True)
+        localization.write_text('"CFBundleDisplayName" = "RemiMate";\n"CFBundleName" = "RemiMate";\n')
+        self.assert_success(self.f.run())
+        self.assertEqual(self.f.build(),"28")
+        self.assertTrue(self.f.dest.exists())
+        self.assertFalse((self.f.home/"Applications/RemiMate.app").exists())
+        self.assertEqual((self.f.dest/"Contents/Resources/en.lproj/InfoPlist.strings").read_text(),localization.read_text())
+        self.assertEqual(self.f.plist.read_bytes(),self.f.old_plist_bytes)
+        self.assert_preserved()
+
+    def test_backup_is_private_non_application_bundle(self):
+        self.f.make_old()
+        self.assert_success(self.f.run())
+        self.assertFalse((self.f.home/"Applications/GPT Assistant Backups").exists())
+        self.assertEqual(len(self.f.backups()),1)
+        self.assertEqual(self.f.backups()[0].suffix,".backup")
+        self.assertEqual(self.f.backups()[0].parent.parent.stat().st_mode&0o777,0o700)
+
+    def test_backup_symlink_refused_before_stopping(self):
+        self.f.make_old()
+        parent=self.f.home/"Library/Application Support/GPT Assistant"
+        parent.mkdir(parents=True)
+        redirected=self.f.home/"unrelated";redirected.mkdir()
+        (parent/"Backups").symlink_to(redirected,target_is_directory=True)
+        result=self.f.run()
+        self.assertNotEqual(result.returncode,0,result.stdout)
+        self.assertEqual(self.f.events(),[])
+        self.assertEqual(self.f.build(),"24")
+        self.assertEqual(list(redirected.iterdir()),[])
+
+    def test_private_app_icon_migrates_without_mutating_public_bundle(self):
+        self.f.make_old()
+        info=self.f.dest/"Contents/Info.plist"
+        fields=plistlib.loads(info.read_bytes())
+        fields.update(GPTAssistantPrivateAppIcon=True,CFBundleIconFile="Remielle-AppIcon.icns")
+        info.write_bytes(plistlib.dumps(fields))
+        icon=self.f.dest/"Contents/Resources/Remielle-AppIcon.icns"
+        icon.parent.mkdir(parents=True)
+        payload=b"icns"+struct.pack(">I",16)+b"icp4"+struct.pack(">I",8)
+        icon.write_bytes(payload)
+        self.assert_success(self.f.run())
+        local=self.f.home/"Library/Application Support/GPT Assistant/Local Artwork/Remielle-AppIcon.icns"
+        self.assertEqual(local.read_bytes(),payload)
+        self.assertEqual(local.stat().st_mode&0o777,0o600)
+        self.assertFalse((self.f.dest/"Contents/Resources/Remielle-AppIcon.icns").exists())
+        self.assertEqual((self.f.backups()[0]/"Contents/Resources/Remielle-AppIcon.icns").read_bytes(),payload)
+        self.assert_preserved()
+
     def test_paused_upgrade_keeps_paused(self):
         self.f.make_old(disabled=True)
         self.assert_success(self.f.run())
@@ -212,6 +383,15 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(self.f.plist.exists())
         self.assertEqual(self.f.events(), [])
         self.assert_preserved()
+
+    def test_automatic_update_expected_version_guard(self):
+        self.assertEqual(self.f.run().returncode, 0)
+        self.f.make_app(self.f.app, "29", "1.3.1")
+        mismatch = self.f.run(args=("--update-from", "1.3.0", "28"))
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertIn("Installed version changed", mismatch.stdout)
+        exact = self.f.run(args=("--update-from", "1.1.0", "25"))
+        self.assertEqual(exact.returncode, 0, exact.stdout)
 
     def test_refuses_downgrade(self):
         self.f.make_old(build="26")

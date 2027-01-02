@@ -2,15 +2,18 @@ import AppKit
 
 enum BubbleStyle: Int, CaseIterable {
     case blossom, lunar, mist, pearl, violet
+    var panelAppearance:NSAppearance? {
+        NSAppearance(named:self == .lunar || self == .violet ? .darkAqua:.aqua)
+    }
     var name:String { ["樱花白","月夜蓝","冰雾蓝","珍珠白","雾紫夜"][rawValue] }
     private func shade(_ a:Int,_ b:Int,_ c:Int,_ d:Int,_ e:Int)->NSColor {color([a,b,c,d,e][rawValue])}
     var high:NSColor {shade(0xFFE8F0,0x353357,0xF6FDFF,0xFAF7FF,0x3C3357)}
     var low:NSColor {shade(0xFFFCFB,0x1D203C,0xE3F1FF,0xEEE8FC,0x241F38)}
     var stroke:NSColor {shade(0xE8BFD0,0x666389,0xB1CEE8,0xC5B6E3,0x75658E)}
     var ink:NSColor {shade(0x392643,0xF7F3FF,0x1C3652,0x36294E,0xFAF6FF)}
-    var sub:NSColor {shade(0x7E6275,0xC1BFDE,0x536D86,0x67577E,0xD1C6E5)}
+    var sub:NSColor {shade(0x715366,0xC1BFDE,0x465F78,0x67577E,0xD1C6E5)}
     var icon:NSColor {shade(0xCD6089,0xFAD897,0x4A87C7,0x7853B8,0xE6CEFF)}
-    var track:NSColor {shade(0xEFDFE7,0x474965,0xCCDEEF,0xDED5EF,0x54486A)}
+var track:NSColor {shade(0xEFDFE7,0x474965,0xCCDEEF,0xDED5EF,0x54486A)}
     // Keep the light theme’s yellow label darker than the bar for legibility.
     func warningRamp(_ n:Int,accent:NSColor)->NSGradient? {
         guard self != .mist else{return nil}
@@ -28,6 +31,13 @@ enum BubbleStyle: Int, CaseIterable {
             return NSGradient(starting:accent,ending:color(0xFFB09A))
         }
     }
+    func labelTint(_ n:Int)->NSColor {
+        switch QuotaTint.forRemaining(n) {
+        case .green:return shade(0x096548,0x77E4C0,0x05634F,0x096849,0x77E4C0)
+        case .yellow:return shade(0x834600,0xFFCB80,0x805300,0x804500,0xFFCF80)
+        case .red:return shade(0xB01E40,0xFF8891,0xAB2542,0xAB1D39,0xFF96A8)
+        }
+    }
     func tint(_ n:Int)->NSColor {
         switch QuotaTint.forRemaining(n) {
         case .green:return shade(0x12815F,0x77E4C0,0x08785E,0x096849,0x77E4C0)
@@ -39,7 +49,7 @@ enum BubbleStyle: Int, CaseIterable {
 
 // Local AppKit coordinates, with the origin in the top left.
 enum BubblePainter {
-    static var lumen=Bundle.main.url(forResource:"lumen",withExtension:"png").flatMap{NSImage(contentsOf:$0)}
+    static var lumen: NSImage? = LocalLumen.image() ?? Bundle.main.url(forResource:"lumen",withExtension:"png").flatMap{NSImage(contentsOf:$0)}
     static func text(_ value:String,_ x:CGFloat,_ y:CGFloat,_ space:CGFloat,_ size:CGFloat,
                      _ weight:NSFont.Weight,_ tint:NSColor,right:Bool=false) {
         var font=NSFont.systemFont(ofSize:size,weight:weight)
@@ -106,7 +116,7 @@ enum BubblePainter {
         path.lineWidth=0.95;path.lineCapStyle = .round;path.lineJoinStyle = .round
         tint.setStroke();path.stroke()
     }
-    static func draw(_ sample:Sample?,_ style:BubbleStyle,below:Bool=false,pointer:CGFloat?=width/2,side:Int=0,compact:Bool=false,delayed:Bool=false,
+    static func draw(_ sample:Sample?,_ style:BubbleStyle,below:Bool=false,pointer:CGFloat?=width/2,side:Int=0,compact:Bool=false,delayed:Bool=false,screenPermissionPending:Bool=false,
                      now:Double=Date().timeIntervalSince1970) {
         NSGraphicsContext.saveGraphicsState()
         defer {NSGraphicsContext.restoreGraphicsState()}
@@ -147,12 +157,14 @@ enum BubblePainter {
         let headerY:CGFloat=compact ? 12.5:17.2
         text(usageTitle(sample?.quota?.plan_type),32,headerY,right-116,compact ? 12:14,.semibold,style.ink)
         guard let sample=sample else{
+            if screenPermissionPending {text("录屏待授权",right-92,headerY+0.5,92,10.5,.regular,style.sub,right:true)}
             text("暂无用量记录",13,compact ? 34:67,right-13,12.5,.medium,style.ink)
             text("右键气泡设置额度来源",13,compact ? 54:91,right-13,11,.regular,style.sub);return
         }
         let date=Date(timeIntervalSince1970:sample.stamp)
         let fmt=DateFormatter();fmt.dateFormat=sample.live ? "'查询' HH:mm":"'本地' HH:mm"
-        text(sample.live ? fmt.string(from:date):"本地·账户未确认",right-92,headerY+0.5,92,10.5,.regular,style.sub,right:true)
+        let timestamp=screenPermissionPending ? "录屏待授权":(sample.live ? fmt.string(from:date):"本地·账户未确认")
+        text(timestamp,right-92,headerY+0.5,92,10.5,.regular,style.sub,right:true)
         for (i,q) in [sample.quota?.primary,sample.quota?.secondary].enumerated() {
             let barWidth=compact ? (width-44)/2:right-13
             let x:CGFloat=compact && i==1 ? right-barWidth:13
@@ -177,7 +189,7 @@ enum BubblePainter {
             }
             let caption=q.balanceLabel(at:now,delayed:delayed)
             let space:CGFloat=compact ? barWidth-40:116
-            text(caption,x+barWidth-space,y-0.5,space,compact ? 11.5:(pending ? 11.5:12.8),.semibold,pending && delayed ? style.sub:accent,right:true)
+            text(caption,x+barWidth-space,y-0.5,space,compact ? 11.5:(pending ? 11.5:12.8),.semibold,pending && delayed ? style.sub:style.labelTint(remaining),right:true)
             func bar(_ length:CGFloat,_ fill:NSColor,_ gradient:NSGradient?=nil){
                 let thickness:CGFloat=compact ? 4:5
                 let r=min(thickness/2,length/2)

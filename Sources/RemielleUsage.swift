@@ -309,6 +309,30 @@ struct Placement:Equatable {
         let floorY=(display ?? visible).minY+7
         return sideCard(y:max(floorY,min(desired,ceiling)),cardHeight:compactHeight)
     }
+    static func clearOfNativeMessage(_ frame:NSRect,center:NSPoint)->Bool {
+        let message=NSRect(x:center.x-406,y:center.y+68,width:812,height:840)
+        let body=NSRect(x:center.x-65,y:center.y-71,width:130,height:142)
+        return !frame.intersects(message) && !frame.intersects(body)
+    }
+    static func detachedAvoiding(_ center:NSPoint,visible:NSRect)->Placement? {
+        let safe=visible.insetBy(dx:7,dy:7)
+        guard safe.width>=width,safe.height>=height else{return nil}
+        // The original full card is retained without a misleading pointer.
+        // Consider the safe screen corners or a point below the native controls.
+        let xs=[safe.minX,safe.maxX-width,min(max(center.x-width/2,safe.minX),safe.maxX-width)]
+        let ys=[safe.minY,safe.maxY-height,min(max(center.y-139-height,safe.minY),safe.maxY-height)]
+        let candidates=xs.flatMap{x in ys.map{y in NSRect(x:x,y:y,width:width,height:height)}}
+            .filter{safe.contains($0) && clearOfNativeMessage($0,center:center)}
+        guard let frame=candidates.min(by:{hypot($0.midX-center.x,$0.midY-center.y)<hypot($1.midX-center.x,$1.midY-center.y)}) else{return nil}
+        return Placement(frame:frame,below:false,pointer:nil)
+    }
+    static func safeNextTo(_ center:NSPoint,visible:NSRect,display:NSRect?=nil,
+                           dockAt:(NSPoint)->Bool={_ in true})->Placement? {
+        let preferred=nextTo(center,visible:visible,display:display,dockAt:dockAt)
+        if (display ?? visible).insetBy(dx:7,dy:7).contains(preferred.frame),
+           clearOfNativeMessage(preferred.frame,center:center) {return preferred}
+        return detachedAvoiding(center,visible:visible)
+    }
     static func layout(center:NSPoint?,visible:NSRect)->Placement {
         let safe=visible.insetBy(dx:7,dy:7)
         let x=min(max(((center?.x ?? safe.midX)-width/2).rounded(),safe.minX),safe.maxX-width)
@@ -327,7 +351,12 @@ func appKitRect(_ info:[String:Any],desktopTop:CGFloat)->NSRect? {
 }
 struct PetAnchor {
     var windowID:CGWindowID?
+    var ownerPID:pid_t?
     var motionCenter:NSPoint?
+    var headTarget:NativeHeadTarget? {
+        guard let id=windowID,let owner=ownerPID,motionCenter != nil else{return nil}
+        return NativeHeadTarget(window:id,owner:owner)
+    }
     private static func dockAt(_ point:NSPoint)->Bool {
         let number=NSWindow.windowNumber(at:point,belowWindowWithWindowNumber:0)
         guard number>0 else{return false}
@@ -345,12 +374,12 @@ struct PetAnchor {
         let delta=isQuickChat(canvas) ? NSPoint(x:167,y:-34) : .zero
         return NSPoint(x:canvas.midX+delta.x,y:canvas.midY+delta.y)
     }
-    mutating func placement(occupied:Bool=false)->Placement? {
+    mutating func placement(occupied:Bool=false,owners verifiedOwners:[pid_t]?=nil)->Placement? {
         motionCenter=nil
-        if demoBundle {windowID=nil;return nil}
+        if demoBundle {windowID=nil;ownerPID=nil;return nil}
         let screens=NSScreen.screens
         guard let main=screens.first else{return nil}
-        let owners=NSRunningApplication.runningApplications(withBundleIdentifier:host).map{$0.processIdentifier}
+        let owners=verifiedOwners ?? NSRunningApplication.runningApplications(withBundleIdentifier:host).map{$0.processIdentifier}
         func find(_ id:CGWindowID)->[String:Any]? {
             let options:CGWindowListOption = id==0 ? [.optionOnScreenOnly,.excludeDesktopElements] : .optionIncludingWindow
             let list=CGWindowListCopyWindowInfo(options,id) as? [[String:Any]] ?? []
@@ -365,18 +394,29 @@ struct PetAnchor {
         }
         guard let panel=windowID.flatMap(find) ?? find(0),
               let canvas=appKitRect(panel,desktopTop:main.frame.maxY) else {
-            windowID=nil
+            windowID=nil;ownerPID=nil
             return nil
         }
         windowID=panel[kCGWindowNumber as String] as? CGWindowID
+        ownerPID=panel[kCGWindowOwnerPID as String] as? pid_t
         guard !screens.contains(where:{$0.frame.equalTo(canvas)}) else{return nil}
         let center=Self.spriteCenter(canvas)
         guard let screen=screens.first(where:{$0.frame.contains(center)}) else{return nil}
         if Self.isQuickChat(canvas){
             motionCenter=center
-            if occupied {return Placement.nextTo(center,visible:screen.visibleFrame,display:screen.frame,dockAt:Self.dockAt)}
+            if occupied {return safePlacement()}
         }
         return Placement.layout(center:center,visible:screen.visibleFrame)
+    }
+    func safePlacement()->Placement? {
+        guard let center=motionCenter,let screen=NSScreen.screens.first(where:{$0.frame.contains(center)}) else{return nil}
+        if let next=Placement.safeNextTo(center,visible:screen.visibleFrame,display:screen.frame,dockAt:Self.dockAt){return next}
+        // An adjacent display may be usable, but never overlay the global
+        // reserved native message region even when it crosses a screen edge.
+        for other in NSScreen.screens where other !== screen {
+            if let fallback=Placement.detachedAvoiding(center,visible:other.visibleFrame){return fallback}
+        }
+        return nil
     }
 }
 
@@ -417,7 +457,7 @@ enum PrivacyFeature:String,CaseIterable {
         case .sessions:return "读取 ~/.codex/sessions 中有限的日志片段，可能包含会话内容；只提取任务状态和额度，用于自动动作联动；不保存或上传会话正文。本地历史额度不确认属于当前账户。"
         case .online:return "通过经签名验证的已安装 Codex CLI，使用现有登录状态联网查询额度，不读取令牌、不发送会话。可随时停止自动查询。"
         case .mouse:return "被动监听全局鼠标左键按下、拖动和松开，仅检查桌宠窗口命中，不监听键盘、不保存点击记录。"
-        case .screen:return "macOS 屏幕录制授权范围较广；本助手仅对已验证桌宠窗口局部进行透明度检测，不保存图像、不采集声音。关闭后立即停止检测。"
+        case .screen:return "macOS 屏幕录制授权范围较广；本助手仅对已验证桌宠窗口局部进行透明度检测，不保存图像、不采集声音。启用但系统授权或帧不可用时保守侧边显示，明确无消息才回头顶；关闭后立即停止检测。"
         }
     }
     func allowed(_ prefs:UserDefaults)->Bool {prefs.bool(forKey:rawValue)}
@@ -428,7 +468,16 @@ final class Card:NSView {
     var profileChanged:((PetProfile)->Void)?
     var profile:PetProfile {PetProfile.read(preferences)}
     var presentationChanged:(()->Void)?
+    var updateCheck:(()->Void)?
+    var updateToggle:(()->Void)?
+    var updateTitle:(()->String?)?
+    var aboutPrompt:(()->Void)?
+    var runModeChanged:((RunMode)->Void)?
     var privacyChanged:((PrivacyFeature,Bool)->Void)?
+    var screenRecovery:(()->Void)?
+    private var screenPermissionPending:Bool {
+        PrivacyFeature.screen.allowed(preferences) && preferences.string(forKey:"headAreaStatus")=="permissionNeeded"
+    }
     // Test fixtures supply a simulated consent decision; production always presents the alert.
     var consentPrompt:((PrivacyFeature)->Bool)?
     var menuTracking:((Bool)->Void)?
@@ -480,7 +529,8 @@ final class Card:NSView {
         let privacy=NSMenu(title:"数据与隐私")
         privacy.autoenablesItems=false
         func addPrivacy(_ feature:PrivacyFeature,to items:NSMenu){
-            let item=items.addItem(withTitle:feature.label,action:#selector(togglePrivacy(_:)),keyEquivalent:"")
+            let pending=feature == .screen && feature.allowed(preferences) && preferences.string(forKey:"headAreaStatus")=="permissionNeeded"
+            let item=items.addItem(withTitle:pending ? "消息避让（待系统授权）":feature.label,action:#selector(togglePrivacy(_:)),keyEquivalent:"")
             item.target=self;item.representedObject=feature.rawValue
             item.state=feature.allowed(preferences) ? .on:.off
         }
@@ -511,8 +561,43 @@ final class Card:NSView {
         custom.target=self;custom.state=CardPresentationSettings.presets.contains(settings.intervalMinutes) ? .off:.on
         display.addItem(withTitle:intervals.title,action:nil,keyEquivalent:"").submenu=intervals
         menu.addItem(withTitle:display.title,action:nil,keyEquivalent:"").submenu=display
+        let running=NSMenu(title:"运行方式");running.autoenablesItems=false
+        for mode in RunMode.allCases {
+            let item=running.addItem(withTitle:mode.label,action:#selector(selectRunMode(_:)),keyEquivalent:"")
+            item.target=self;item.representedObject=mode.rawValue
+            item.state=RunMode.read(preferences)==mode ? .on:.off
+            item.isEnabled=runModeChanged != nil
+        }
+        menu.addItem(withTitle:running.title,action:nil,keyEquivalent:"").submenu=running
+        let updates=NSMenu(title:"软件更新");updates.autoenablesItems=false
+        let title=updateTitle?().map{"检查更新（"+$0+"）"} ?? "检查更新…"
+        let check=updates.addItem(withTitle:title,action:#selector(checkUpdate),keyEquivalent:"")
+        check.target=self;check.isEnabled=updateCheck != nil
+        let automatic=updates.addItem(withTitle:"自动检查更新",action:#selector(toggleUpdateCheck),keyEquivalent:"")
+        automatic.target=self;automatic.isEnabled=updateToggle != nil
+        automatic.state=preferences.bool(forKey:UpdateCheckPolicy.enabledKey) ? .on:.off
+        menu.addItem(withTitle:updates.title,action:nil,keyEquivalent:"").submenu=updates
+        menu.addItem(.separator())
+        let about=menu.addItem(withTitle:"关于 RemiMate",action:#selector(showAbout),keyEquivalent:"")
+        about.target=self
         return menu
     }
+    @objc private func selectRunMode(_ sender:NSMenuItem){
+        guard let raw=sender.representedObject as? String,let mode=RunMode(rawValue:raw) else{return}
+        runModeChanged?(mode)
+    }
+    @objc private func showAbout(){
+        if let aboutPrompt=aboutPrompt {aboutPrompt();return}
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
+        let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? ""
+        let alert=NSAlert()
+        alert.messageText="RemiMate"
+        alert.informativeText="版本 \(version) · 构建 \(build)\n独立 Codex 桌宠助手，非 OpenAI 官方项目。"
+        alert.addButton(withTitle:"好")
+        alert.runModal()
+    }
+    @objc private func checkUpdate(){updateCheck?()}
+    @objc private func toggleUpdateCheck(){updateToggle?()}
     @objc private func selectPet(_ sender:NSMenuItem){
         guard let name=sender.representedObject as? String,let pet=PetProfile(rawValue:name),pet != profile else{return}
         preferences.set(name,forKey:PetProfile.key)
@@ -528,6 +613,9 @@ final class Card:NSView {
     }
     @objc private func togglePrivacy(_ sender:NSMenuItem){
         guard let raw=sender.representedObject as? String,let feature=PrivacyFeature(rawValue:raw),feature != .mouse else{return}
+        if feature == .screen && screenPermissionPending {
+            screenRecovery?();return
+        }
         let enabling = !feature.allowed(preferences)
         if enabling && !requestConsent(feature) {return}
         preferences.set(enabling,forKey:feature.rawValue)
@@ -608,7 +696,10 @@ final class Card:NSView {
         let now=Date().timeIntervalSince1970
         let snapshot=sample
         var summary=[usageTitle(snapshot?.quota?.plan_type)]
-        if let snapshot=snapshot {summary.append(snapshot.live ? "最近联网查询":"本地记录，账户未确认")}
+        if let snapshot=snapshot {
+            let formatter=DateFormatter();formatter.dateFormat="HH:mm"
+            summary.append((snapshot.live ? "最近联网查询":"本地记录，账户未确认")+" "+formatter.string(from:Date(timeIntervalSince1970:snapshot.stamp)))
+        }
         for q in [snapshot?.quota?.primary,snapshot?.quota?.secondary].compactMap({$0}){
             if q.valid(at:now),let used=q.used_percent {
                 summary.append("\(q.label)剩余 \(100-Int(min(100,used).rounded()))%，\(q.countdown(at:now))，\(q.resetTime(at:now))")
@@ -616,6 +707,10 @@ final class Card:NSView {
                 summary.append("\(q.label)已重置，\(q.balanceLabel(at:now,delayed:delayed))，\(delayed ? "稍后自动重试":"正在同步")")
             }
         }
+        if screenPermissionPending {summary.append("消息避让待录屏授权，暂时侧边显示；右键数据与隐私重新授权")}
+        let baseHelp="本地历史记录不确认当前账号；联网额度显示最近一次成功查询结果。右键选择额度来源、点击卡片触发方式与隐私权限。"
+        let help=baseHelp+(screenPermissionPending ? "\n消息避让待录屏授权，暂时侧边显示。右键「数据与隐私 → 消息避让」重新授权。":"")
+        if toolTip != help {toolTip=help}
         let label=summary.joined(separator:"，")
         if label != accessibilityLabel() {
             setAccessibilityLabel(label)
@@ -625,7 +720,7 @@ final class Card:NSView {
     override func draw(_ dirtyRect:NSRect){
         guard let p=placement else{return}
         NSColor.clear.setFill();bounds.fill(using:.copy)
-        BubblePainter.draw(sample,style,below:p.below,pointer:p.pointer,side:p.side,compact:p.frame.height==compactHeight,delayed:delayed)
+        BubblePainter.draw(sample,style,below:p.below,pointer:p.pointer,side:p.side,compact:p.frame.height==compactHeight,delayed:delayed,screenPermissionPending:screenPermissionPending)
     }
 }
 
@@ -665,7 +760,7 @@ enum PetSilhouette {
         return (bitmap.colorAt(x:x,y:y)?.alphaComponent ?? 0) >= 0.5
     }
 }
-func targetsPet(_ cg:CGEvent?,windowNumber:Int,point:NSPoint,motion:MotionPanel?=nil)->Bool {
+func targetsPet(_ cg:CGEvent?,windowNumber:Int,point:NSPoint,motion:MotionPanel?=nil,verifiedOwners:[pid_t]?=nil)->Bool {
     // Global monitor events can carry a different target PID even when
     // both window numbers point to the pet. Trust the actual window owner.
     let target=cg?.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent) ?? 0
@@ -674,7 +769,7 @@ func targetsPet(_ cg:CGEvent?,windowNumber:Int,point:NSPoint,motion:MotionPanel?
     guard let windows=CGWindowListCopyWindowInfo(.optionIncludingWindow,id) as? [[String:Any]],
           let info=windows.first,
           info[kCGWindowLayer as String] as? Int == NSWindow.Level.floating.rawValue else{return false}
-    let owners=NSRunningApplication.runningApplications(withBundleIdentifier:host).map{$0.processIdentifier}
+    let owners=verifiedOwners ?? NSRunningApplication.runningApplications(withBundleIdentifier:host).map{$0.processIdentifier}
     guard isPetPanel(info,owners:owners),let top=NSScreen.screens.first?.frame.maxY,
           let canvas=appKitRect(info,desktopTop:top) else{return false}
     guard PetAnchor.isQuickChat(canvas) else{return false}
@@ -711,15 +806,43 @@ if CommandLine.arguments.dropFirst().first=="--show-card" {
 }
 let app=NSApplication.shared
 let arguments=CommandLine.arguments
-final class Agent:NSObject,NSApplicationDelegate {
+@MainActor final class Agent:NSObject,NSApplicationDelegate {
+    private var instanceLock:HelperInstanceLock?
     private var mouseMonitor:Any?
     private var click=PetClick()
     private var motion:MotionPanel?
+    private var standalone:NSPanel?
+    private var standaloneOrigin:NSPoint?
+    private func syncStandalone(){
+        guard runMode == .independent,hostState == .absent else{
+            if let pet=standalone {
+                standaloneOrigin=pet.frame.origin;pet.close();standalone=nil
+                if panel != nil {hide()}
+            }
+            return
+        }
+        guard standalone==nil else{return}
+        // The previous card belongs to the native pet; never leave it hanging
+        // on an obsolete window when switching to the independent sprite.
+        if panel != nil {hide()}
+        anchor=PetAnchor();motion?.stop()
+        standalone=IndependentPet.make(previewTest ? .remielle:PetProfile.read(.standard),origin:standaloneOrigin,demo:previewTest)
+        guard let view=standalone?.contentView as? IndependentPet else{return}
+        view.click={ [weak self] in self?.handleCardTrigger(.click) }
+        view.moved={ [weak self] in self?.hide() }
+    }
     private let cardDuration:TimeInterval=5
     var panel:NSPanel?
     var observer:Observer?
     var snapshot:Sample?
     private var quotaTimer:Timer?
+    private var updates:UpdateController?
+    private let desktopHost=CodexDesktopHost()
+    private var hostLifecycle=HostLifecycle()
+    private var hostState:DesktopHostObservation = .absent
+    private var hostTimer:Timer?
+    private var statusItem:NSStatusItem?
+    private var runMode:RunMode {previewTest ? .independent:RunMode.read(.standard)}
     private var presentation=CardPresentationPolicy()
     private var periodicTimer:Timer?
     private var sleeping=false
@@ -739,6 +862,7 @@ final class Agent:NSObject,NSApplicationDelegate {
         sleeping=true;presentation.suspend()
         periodicTimer?.invalidate();periodicTimer=nil
         cancelQuota()
+        updates?.suspend()
     }
     @objc private func refreshAfterWake(_ notification:Notification){
         sleeping=false
@@ -746,6 +870,7 @@ final class Agent:NSObject,NSApplicationDelegate {
         armPeriodicTimer()
         refreshQuota()
         scheduleQuota()
+        updates?.resume()
     }
     private func configurePresentation(){
         guard !previewTest,!arguments.contains("--check-host") else{return}
@@ -756,9 +881,11 @@ final class Agent:NSObject,NSApplicationDelegate {
         periodicTimer?.invalidate();periodicTimer=nil
         guard !sleeping,!previewTest,!arguments.contains("--check-host"),let next=presentation.nextPeriodic else{return}
         let timer=Timer(fire:Date(timeIntervalSince1970:next),interval:0,repeats:false){[weak self] _ in
-            guard let self=self,!self.sleeping else{return}
-            if self.presentation.periodicDue(at:Date().timeIntervalSince1970) {self.handleCardTrigger(.periodic)}
-            self.armPeriodicTimer()
+            MainActor.assumeIsolated {
+                guard let self=self,!self.sleeping else{return}
+                if self.presentation.periodicDue(at:Date().timeIntervalSince1970) {self.handleCardTrigger(.periodic)}
+                self.armPeriodicTimer()
+            }
         }
         periodicTimer=timer;RunLoop.main.add(timer,forMode:.common)
     }
@@ -792,8 +919,10 @@ final class Agent:NSObject,NSApplicationDelegate {
         case .idle:return
         case .wake(let stamp):
             let timer=Timer(fire:Date(timeIntervalSince1970:stamp),interval:0,repeats:false){[weak self] _ in
-                self?.refreshQuota()
-                self?.scheduleQuota()
+                MainActor.assumeIsolated {
+                    self?.refreshQuota()
+                    self?.scheduleQuota()
+                }
             }
             quotaTimer=timer
             RunLoop.main.add(timer,forMode:.common)
@@ -822,7 +951,8 @@ final class Agent:NSObject,NSApplicationDelegate {
     var expiry:Timer?
     private var anchor=PetAnchor()
     private let probe=HeadProbe()
-    private var headOccupied:Bool?
+    private var headObservation=HeadMessageObservation()
+    private var previewHeadAvoidance:Bool?
     private var showTimeout:Timer?
     private var nextAttempt=0.0
     private var menuOpen=false
@@ -832,13 +962,35 @@ final class Agent:NSObject,NSApplicationDelegate {
     }
     private func recordStatus(_ status:String){
         guard installed,!previewTest,!arguments.contains("--check-host") else{return}
+        let old=UserDefaults.standard.string(forKey:"headAreaStatus")
+        guard old != status else{return}
         UserDefaults.standard.set(status,forKey:"headAreaStatus")
+        if (old=="permissionNeeded") != (status=="permissionNeeded") {
+            (panel?.contentView as? Card)?.updateTime()
+            if statusItem != nil {refreshStatusMenu()}
+        }
     }
     private func checkPermission(request:Bool=false){
         guard installed,!previewTest,!arguments.contains("--check-host"),PrivacyFeature.screen.allowed(.standard) else{return}
         if CGPreflightScreenCaptureAccess(){recordStatus("ready");return}
         recordStatus("permissionNeeded")
         if request {recordStatus(CGRequestScreenCaptureAccess() ? "ready":"permissionNeeded")}
+    }
+    private func recoverScreenPermission(){
+        guard installed,!previewTest,PrivacyFeature.screen.allowed(.standard) else{return}
+        if CGPreflightScreenCaptureAccess() {checkPermission();return}
+        let alert=NSAlert();alert.messageText="消息避让需要重新授权"
+        alert.informativeText="应用更新后，macOS 录屏授权可能失效。授权前用量卡会保守侧边显示。请在系统设置 → 隐私与安全性 → 录屏与系统录音中启用 RemiMate；如仍待授权，退出并重新打开助手。"
+        alert.addButton(withTitle:"打开系统设置");alert.addButton(withTitle:"取消")
+        alert.addButton(withTitle:"关闭消息避让")
+        let action=alert.runModal()
+        if action == .alertFirstButtonReturn {
+            if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"),NSWorkspace.shared.open(url) {return}
+            NSWorkspace.shared.openApplication(at:URL(fileURLWithPath:"/System/Applications/System Settings.app"),configuration:NSWorkspace.OpenConfiguration(),completionHandler:nil)
+        } else if action == .alertThirdButtonReturn {
+            UserDefaults.standard.set(false,forKey:PrivacyFeature.screen.rawValue)
+            applyPrivacy(.screen,enabled:false)
+        }
     }
     private func cancelQuota(){
         quotaGeneration+=1;quotaCancellation?.cancel();quotaCancellation=nil
@@ -848,7 +1000,7 @@ final class Agent:NSObject,NSApplicationDelegate {
         guard !previewTest else{return}
         switch feature {
         case .sessions:
-            if enabled {if motion==nil,let key=MotionPanel.hostKey(){motion=MotionPanel(key);motion?.refresh()};startSessions();refreshQuota()}
+            if enabled {if hostState == .verified,motion==nil,let key=MotionPanel.hostKey(owners:Array(desktopHost.verifiedPIDs)){motion=MotionPanel(key);motion?.allowedOwners=Array(desktopHost.verifiedPIDs);motion?.refresh()};startSessions();refreshQuota()}
             else {observer?.stop();observer=nil;watching=false;motion?.stop();motion=nil;if snapshot?.live != true {snapshot=nil}}
         case .online:
             if enabled {scheduleQuota(manual:true)}
@@ -858,12 +1010,30 @@ final class Agent:NSObject,NSApplicationDelegate {
             else {if let monitor=mouseMonitor {NSEvent.removeMonitor(monitor)};mouseMonitor=nil;click=PetClick();motion?.drag(false)}
         case .screen:
             if enabled {checkPermission(request:true)}
-            else {probe.stop();headOccupied=nil;nextAttempt=0;recordStatus("disabled")}
+            else {probe.stop();headObservation.reset();nextAttempt=0;recordStatus("disabled")}
         }
         (panel?.contentView as? Card)?.replaceQuota(snapshot,delayed:false)
     }
+    private var headAvoidanceEnabled:Bool {previewTest ? previewHeadAvoidance==true : PrivacyFeature.screen.allowed(.standard)}
+    private var headCapturePermitted:Bool {previewTest ? previewHeadAvoidance==true : (headAvoidanceEnabled && CGPreflightScreenCaptureAccess())}
+    private func needsSafeHeadPlacement()->Bool {
+        anchor.motionCenter != nil && headObservation.needsSafeSide(enabled:headAvoidanceEnabled,permitted:headCapturePermitted,
+            target:anchor.headTarget,now:ProcessInfo.processInfo.systemUptime)
+    }
     private func bubblePlacement()->Placement? {
-        anchor.placement(occupied:headOccupied == true)
+        if !previewTest && hostState != .verified {anchor=PetAnchor();return nil}
+        let normal=anchor.placement(owners:previewTest ? nil:Array(desktopHost.verifiedPIDs))
+        // Discover the current anchor before trusting any negative observation;
+        // never let a clear frame from a previous process or window move us up.
+        return needsSafeHeadPlacement() ? anchor.safePlacement():normal
+    }
+    private func cardPlacement()->Placement? {
+        if let pet=standalone,let screen=pet.screen ?? NSScreen.main {
+            return Placement.nextTo(NSPoint(x:pet.frame.midX,y:pet.frame.midY),visible:screen.visibleFrame)
+        }
+        if let placement=bubblePlacement(){return placement}
+        if needsSafeHeadPlacement(){return nil}
+        return NSScreen.main.map{Placement.layout(center:nil,visible:$0.visibleFrame)}
     }
     private var follow:Timer?
     private var countdownTimer:Timer?
@@ -874,6 +1044,7 @@ final class Agent:NSObject,NSApplicationDelegate {
         return false
     }
     @objc private func requestCard(_ notification:Notification) {
+        guard instanceLock != nil || previewTest else{return}
         handleCardTrigger(.explicit)
     }
     private func startSessions(){
@@ -881,11 +1052,11 @@ final class Agent:NSObject,NSApplicationDelegate {
         let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions",isDirectory:true)
         observer=Observer(root)
         observer?.motion={ [weak self] event in
-            guard let self=self else{return}
+            guard let self=self,self.hostState == .verified else{return}
             self.motion?.receive(event)
         }
         observer?.completed={ [weak self] sample in
-            guard let self=self,codexIsRunning() else{return}
+            guard let self=self,self.runMode == .independent || self.hostState == .verified else{return}
             if sample.quota != nil {self.accept(sample)}
             else if sample.quota==nil {self.refreshQuota()}
             self.handleCardTrigger(.completion)
@@ -905,24 +1076,57 @@ final class Agent:NSObject,NSApplicationDelegate {
         guard installed || arguments.contains("--check-host") else {
             print("请先按使用说明安装共用助手。");app.terminate(nil);return
         }
-        if !codexIsRunning() {print("host inactive");app.terminate(nil);return}
-        configurePresentation()
-        if PrivacyFeature.sessions.allowed(.standard),!arguments.contains("--check-host"),let key=MotionPanel.hostKey() {
-            motion=MotionPanel(key);motion?.refresh()
-        }
-        if PrivacyFeature.sessions.allowed(.standard) && !arguments.contains("--check-host") {startSessions()}
-        if installed && !arguments.contains("--check-host"){
+        if installed && !arguments.contains("--check-host") {
+            // Subscribe before taking the lock so a simultaneous loser can
+            // deliver a show-card request while the winner is still starting.
             DistributedNotificationCenter.default().addObserver(self,selector:#selector(requestCard(_:)),name:cardRequest,object:nil,suspensionBehavior:.deliverImmediately)
         }
+        if installed,!arguments.contains("--check-host"),let first=NSRunningApplication.runningApplications(withBundleIdentifier:"local.remielle.usage")
+            .filter({!$0.isTerminated && $0.bundleURL?.standardizedFileURL.path==Bundle.main.bundleURL.standardizedFileURL.path})
+            .min(by:{( $0.launchDate ?? Date.distantPast,$0.processIdentifier ) < ( $1.launchDate ?? Date.distantPast,$1.processIdentifier )}),
+            first.processIdentifier != getpid() {
+            DistributedNotificationCenter.default().postNotificationName(cardRequest,object:nil,userInfo:nil,deliverImmediately:true)
+            exit(0)
+        }
+        if installed && !arguments.contains("--check-host") {
+            switch HelperInstanceLock.acquire() {
+            case .acquired(let lock):instanceLock=lock
+            case .occupied:
+                DistributedNotificationCenter.default().postNotificationName(cardRequest,object:nil,userInfo:nil,deliverImmediately:true)
+                exit(0)
+            case .unsafe:
+                fputs("Cannot safely acquire the RemiMate instance lock. No second assistant started.\n",stderr)
+                exit(1)
+            }
+        }
+        hostState=desktopHost.observe()
+        if arguments.contains("--check-host") && hostState != .verified {print("host unavailable or unverified");app.terminate(nil);return}
+        if !runMode.permitsLaunch(host:hostState) {print("host inactive");app.terminate(nil);return}
+        _=hostLifecycle.shouldExit(mode:runMode,host:hostState,now:ProcessInfo.processInfo.systemUptime)
+        configurePresentation()
+        if installed && !arguments.contains("--check-host"),let raw=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,
+           let current=ReleaseVersion(raw),let buildRaw=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String,let build=Int(buildRaw) {
+            updates=UpdateController(current:current,currentBuild:build);updates?.resume()
+        }
+        if hostState == .verified,PrivacyFeature.sessions.allowed(.standard),!arguments.contains("--check-host"),let key=MotionPanel.hostKey(owners:Array(desktopHost.verifiedPIDs)) {
+            motion=MotionPanel(key);motion?.allowedOwners=Array(desktopHost.verifiedPIDs);motion?.refresh()
+        }
+        if PrivacyFeature.sessions.allowed(.standard) && !arguments.contains("--check-host") {startSessions()}
         checkPermission()
         refreshQuota()
         scheduleQuota()
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(prepareForSleep(_:)),name:NSWorkspace.willSleepNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(refreshAfterWake(_:)),name:NSWorkspace.didWakeNotification,object:nil)
         if PrivacyFeature.mouse.allowed(.standard) && !arguments.contains("--check-host") {monitorClicks()}
-        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(quitCheck(_:)),name:NSWorkspace.didTerminateApplicationNotification,object:nil)
-        // Also handles abrupt termination or a missed workspace notification.
-        Timer.scheduledTimer(withTimeInterval:20,repeats:true){_ in if !codexIsRunning(){app.terminate(nil)} else {self.motion?.restartIfNeeded()}}
+        if !arguments.contains("--check-host") {
+            let center=NSWorkspace.shared.notificationCenter
+            center.addObserver(self,selector:#selector(quitCheck(_:)),name:NSWorkspace.didTerminateApplicationNotification,object:nil)
+            center.addObserver(self,selector:#selector(quitCheck(_:)),name:NSWorkspace.didLaunchApplicationNotification,object:nil)
+            let timer=Timer(timeInterval:3,repeats:true){[weak self] _ in MainActor.assumeIsolated { self?.hostTick() }}
+            hostTimer=timer;RunLoop.main.add(timer,forMode:.common)
+            syncStandalone()
+            refreshStatusMenu()
+        }
         if arguments.contains("--check-host"){
             let mode=AppearanceMode.read(.standard)
             print("Motion assets",Atlas() != nil,"enabled by session authorization",PrivacyFeature.sessions.allowed(.standard),"launch",MotionPanel.hostKey() != nil)
@@ -960,7 +1164,7 @@ final class Agent:NSObject,NSApplicationDelegate {
         }
     }
     func monitorClicks(){
-        guard mouseMonitor==nil,PrivacyFeature.mouse.allowed(.standard),CardPresentationSettings.read(.standard).click,!previewTest else{return}
+        guard hostState == .verified,mouseMonitor==nil,PrivacyFeature.mouse.allowed(.standard),CardPresentationSettings.read(.standard).click,!previewTest else{return}
         mouseMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp]){[weak self] e in
             guard let self=self,PrivacyFeature.mouse.allowed(.standard),CardPresentationSettings.read(.standard).click else{return}
             let cg=e.cgEvent
@@ -971,7 +1175,7 @@ final class Agent:NSObject,NSApplicationDelegate {
             // A moving hand can extend beyond the idle silhouette. Both
             // gestures use the same hit on the frame visible at mouse-down.
             let show=self.click.handle(e.type,point:point,time:e.timestamp,control:e.modifierFlags.contains(.control),
-                                       hit:targetsPet(cg,windowNumber:e.windowNumber,point:point,motion:self.motion))
+                                       hit:targetsPet(cg,windowNumber:e.windowNumber,point:point,motion:self.motion,verifiedOwners:Array(self.desktopHost.verifiedPIDs)))
             if e.type == .leftMouseDragged && self.click.pressedOnPet {
                 self.motion?.drag(true)
             } else if e.type == .leftMouseUp {
@@ -982,18 +1186,107 @@ final class Agent:NSObject,NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification:Notification){
         periodicTimer?.invalidate();periodicTimer=nil
+        hostTimer?.invalidate();hostTimer=nil
+        standalone?.close();standalone=nil
+        if let item=statusItem {NSStatusBar.system.removeStatusItem(item);statusItem=nil}
         cancelQuota();observer?.stop()
         probe.stop()
         if let monitor=mouseMonitor {NSEvent.removeMonitor(monitor)}
     }
     @objc func quitCheck(_ n:Notification){
         guard let a=n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,a.bundleIdentifier==host else{return}
-        DispatchQueue.main.asyncAfter(deadline:.now()+1.5){if !codexIsRunning(){app.terminate(nil)}}
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.3){[weak self] in self?.hostTick()}
     }
+    private func hostTick(simulated:DesktopHostObservation?=nil){
+        guard !sleeping,!previewTest || (demoBundle && simulated != nil) else{return}
+        let before=hostState
+        hostState=simulated ?? desktopHost.observe()
+        if hostLifecycle.shouldExit(mode:runMode,host:hostState,now:ProcessInfo.processInfo.systemUptime) {
+            app.terminate(nil);return
+        }
+        syncStandalone()
+        if previewTest {return}
+        if PrivacyFeature.screen.allowed(.standard) && UserDefaults.standard.string(forKey:"headAreaStatus")=="permissionNeeded" {checkPermission()}
+        if hostState == .verified {
+            if motion==nil,PrivacyFeature.sessions.allowed(.standard),let key=MotionPanel.hostKey(owners:Array(desktopHost.verifiedPIDs)){motion=MotionPanel(key)}
+            motion?.allowedOwners=Array(desktopHost.verifiedPIDs)
+            motion?.restartIfNeeded()
+            monitorClicks()
+        } else {
+            motion?.allowedOwners=[];motion?.stop()
+            if let monitor=mouseMonitor {NSEvent.removeMonitor(monitor);mouseMonitor=nil}
+        }
+        if before != hostState {refreshStatusMenu()}
+    }
+    private func changeRunMode(_ mode:RunMode){
+        guard mode != runMode else{return}
+        let observed=desktopHost.observe()
+        if mode == .followCodex && observed == .unknown {
+            let alert=NSAlert();alert.messageText="无法核验 Codex 桌面进程"
+            alert.informativeText="保留独立运行。打开可验证的官方 Codex 桌面端后再切换，不依据窗口或进程名称退出。"
+            alert.addButton(withTitle:"好");alert.runModal();return
+        }
+        if mode == .followCodex && observed == .absent {
+            let alert=NSAlert();alert.messageText="当前 Codex 未运行"
+            alert.informativeText="切换后 RemiMate 将退出。重新打开 Codex 后，原启动规则会在其数据路径变化时触发；若未出现助手，可手动打开或使用恢复命令。"
+            alert.addButton(withTitle:"切换并退出");alert.addButton(withTitle:"取消")
+            guard alert.runModal() == .alertFirstButtonReturn else{return}
+        }
+        let previous=runMode
+        UserDefaults.standard.set(mode.rawValue,forKey:RunMode.key)
+        guard UserDefaults.standard.synchronize() else {
+            UserDefaults.standard.set(previous.rawValue,forKey:RunMode.key)
+            let alert=NSAlert();alert.messageText="无法保存运行方式";alert.addButton(withTitle:"好");alert.runModal();return
+        }
+        hostLifecycle.reset()
+        if mode == .followCodex && observed == .absent {app.terminate(nil);return}
+        hostTick();refreshStatusMenu()
+    }
+    private func refreshStatusMenu(){
+        let show=runMode.needsStatusFallback(host:hostState)
+        if !show {
+            if let item=statusItem {NSStatusBar.system.removeStatusItem(item);statusItem=nil}
+            return
+        }
+        if statusItem==nil {
+            let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+            item.button?.title="RemiMate";statusItem=item
+        }
+        statusItem?.menu=makeStatusMenu(mode:runMode,host:hostState)
+        standalone?.contentView?.menu=makeStatusMenu(mode:runMode,host:hostState)
+    }
+    private func makeStatusMenu(mode:RunMode,host:DesktopHostObservation)->NSMenu {
+        let menu=NSMenu()
+        menu.autoenablesItems=false
+        let card=menu.addItem(withTitle:"显示用量卡",action:#selector(statusShowCard),keyEquivalent:"");card.target=self
+        if PrivacyFeature.screen.allowed(.standard) && UserDefaults.standard.string(forKey:"headAreaStatus")=="permissionNeeded" {
+            let retry=menu.addItem(withTitle:"消息避让（待系统授权）",action:#selector(statusRecoverScreen),keyEquivalent:"");retry.target=self
+        }
+        let modes=NSMenu(title:"运行方式");modes.autoenablesItems=false
+        for choice in RunMode.allCases {
+            let item=modes.addItem(withTitle:choice.label,action:#selector(statusSelectRunMode(_:)),keyEquivalent:"")
+            item.target=self;item.representedObject=choice.rawValue;item.state=mode==choice ? .on:.off
+        }
+        menu.addItem(withTitle:modes.title,action:nil,keyEquivalent:"").submenu=modes
+        if host != .verified {
+            let text=host == .unknown ? "Codex 身份无法核验 · 保留运行":"Codex 未运行 · 菜单栏独立使用"
+            let item=menu.addItem(withTitle:text,action:nil,keyEquivalent:"");item.isEnabled=false
+        }
+        menu.addItem(.separator())
+        let quit=menu.addItem(withTitle:"退出 RemiMate",action:#selector(statusQuit),keyEquivalent:"");quit.target=self
+        return menu
+    }
+    @objc private func statusRecoverScreen(){recoverScreenPermission()}
+    @objc private func statusShowCard(){handleCardTrigger(.explicit)}
+    @objc private func statusSelectRunMode(_ sender:NSMenuItem){
+        guard let raw=sender.representedObject as? String,let selected=RunMode(rawValue:raw) else{return}
+        changeRunMode(selected)
+    }
+    @objc private func statusQuit(){app.terminate(nil)}
     func hide(){
         probe.stop()
         showTimeout?.invalidate();showTimeout=nil
-        nextAttempt=0;headOccupied=nil;menuOpen=false
+        nextAttempt=0;headObservation.reset();menuOpen=false
         expiry?.invalidate();expiry=nil
         follow?.invalidate();follow=nil
         countdownTimer?.invalidate();countdownTimer=nil
@@ -1005,10 +1298,10 @@ final class Agent:NSObject,NSApplicationDelegate {
         accept(sample)
     }
     func presentCard(refresh:Bool=true){
-        guard let screen=NSScreen.main else{return}
+        guard NSScreen.main != nil else{return}
         hide()
         if refresh {refreshQuota()}
-        var placement=bubblePlacement() ?? Placement.layout(center:nil,visible:screen.visibleFrame)
+        guard var placement=cardPlacement() else{scheduleQuota(manual:refresh);return}
         let pos=placement.frame
         let window=NSPanel(contentRect:pos,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         window.isReleasedWhenClosed=false;window.isOpaque=false;window.hasShadow=true
@@ -1017,14 +1310,25 @@ final class Agent:NSObject,NSApplicationDelegate {
         let card=Card(frame:NSRect(origin:.zero,size:pos.size));card.configure(snapshot,placement:placement)
         card.profileChanged={ [weak self] pet in
             guard let self=self else{return}
+            (self.standalone?.contentView as? IndependentPet)?.select(pet)
             if let motion=self.motion {motion.switchTo(pet)}
-            else if !self.previewTest,PrivacyFeature.sessions.allowed(.standard),let key=MotionPanel.hostKey(){
+            else if !self.previewTest,self.hostState == .verified,PrivacyFeature.sessions.allowed(.standard),let key=MotionPanel.hostKey(owners:Array(self.desktopHost.verifiedPIDs)){
                 self.motion=MotionPanel(key,allowGreeting:false)
-                self.motion?.refresh()
+                self.motion?.allowedOwners=Array(self.desktopHost.verifiedPIDs);self.motion?.refresh()
             }
         }
         card.privacyChanged={ [weak self] feature,enabled in self?.applyPrivacy(feature,enabled:enabled) }
+        card.screenRecovery={ [weak self] in self?.recoverScreenPermission() }
         card.presentationChanged={ [weak self] in self?.configurePresentation() }
+        if !previewTest {
+            card.runModeChanged={ [weak self] mode in self?.changeRunMode(mode) }
+            card.updateTime()
+        }
+        if let updates=updates,!previewTest {
+            card.updateCheck={ [weak updates] in updates?.check(manual:true) }
+            card.updateToggle={ [weak updates] in updates?.toggleAutomatic() }
+            card.updateTitle={ [weak updates] in updates?.statusTitle }
+        }
         card.dismiss={ [weak self] in self?.hide() }
         card.menuTracking={ [weak self,weak window] open in
             guard let self=self,let window=window,self.panel === window else{return}
@@ -1047,37 +1351,64 @@ final class Agent:NSObject,NSApplicationDelegate {
             window.orderFrontRegardless();self.restartExpiry()
         }
         func apply(){
-            guard self.panel===window,!self.menuOpen,let next=self.bubblePlacement(),
-                  next != placement else{return}
+            guard self.panel===window,!self.menuOpen else{return}
+            guard let next=self.cardPlacement() else{self.hide();return}
+            guard next != placement else{return}
             placement=next
             window.setFrame(next.frame,display:false)
             card.frame=NSRect(origin:.zero,size:next.frame.size)
             card.place(next);window.invalidateShadow()
         }
+        func revealWhenReady(timedOut:Bool=false){
+            guard self.panel===window,!window.isVisible else{return}
+            let decision=self.headObservation.firstReveal(enabled:self.headAvoidanceEnabled,
+                permitted:self.headCapturePermitted,target:self.anchor.headTarget,
+                now:ProcessInfo.processInfo.systemUptime,timedOut:timedOut)
+            // Apply the actual placement before making the first frame visible.
+            // Unknown/timeout still uses cardPlacement's conservative fallback.
+            decision.present(apply:{apply();return self.panel===window},reveal:reveal)
+        }
         func observe(){
             guard self.panel===window else{return}
             apply()
-            guard !self.previewTest,PrivacyFeature.screen.allowed(.standard),CGPreflightScreenCaptureAccess(),let id=self.anchor.windowID,self.anchor.motionCenter != nil else{
-                if self.probe.target != nil {self.probe.stop();self.headOccupied=nil;apply()}
-                reveal();return
+            guard self.panel===window else{return}
+            // A clear sample can finish its stability dwell without another
+            // frame, including static/idle native content.
+            revealWhenReady()
+            guard !self.previewTest,self.headAvoidanceEnabled,self.headCapturePermitted,let target=self.anchor.headTarget else{
+                if !self.previewTest {
+                    if self.headAvoidanceEnabled && !self.headCapturePermitted {self.recordStatus("permissionNeeded");self.nextAttempt=0}
+                    if self.probe.target != nil {self.probe.stop()}
+                    self.headObservation.reset()
+                }
+                revealWhenReady();return
             }
-            guard id != self.probe.target else{return}
+            if UserDefaults.standard.string(forKey:"headAreaStatus")=="permissionNeeded" {self.checkPermission()}
+            guard target.window != self.probe.target || target.owner != self.probe.targetOwner else{return}
             let now=ProcessInfo.processInfo.systemUptime
             guard now>=self.nextAttempt else{return}
-            self.headOccupied=nil
+            self.headObservation.reset()
             self.nextAttempt=now+1.0
-            self.probe.begin(id:id,host:host){[weak self,weak window] visible in
-                guard let self=self,let window=window,self.panel===window,PrivacyFeature.screen.allowed(.standard),self.anchor.windowID==id else{return}
-                self.headOccupied=visible
-                self.recordStatus(visible != nil ? "receivingAlpha":(CGPreflightScreenCaptureAccess() ? "unavailable":"permissionNeeded"))
-                apply();reveal()
+            self.probe.begin(id:target.window,host:host,owner:target.owner){[weak self,weak window] frame in
+                guard let self=self,let window=window,self.panel===window,self.headAvoidanceEnabled,self.anchor.headTarget==target else{return}
+                let wasSafe=self.needsSafeHeadPlacement()
+                let now=ProcessInfo.processInfo.systemUptime
+                if self.headCapturePermitted {
+                    switch frame {
+                    case .sample(let occupied):self.headObservation.record(target:target,occupied:occupied,at:now)
+                    case .idle:self.headObservation.recordIdle(target:target,at:now)
+                    }
+                } else {self.headObservation.reset()}
+                self.recordStatus(self.headObservation.occupied != nil ? "receivingAlpha":(CGPreflightScreenCaptureAccess() ? "unavailable":"permissionNeeded"))
+                if wasSafe != self.needsSafeHeadPlacement() || !window.isVisible {apply()}
+                revealWhenReady()
             }
         }
         if anchor.windowID != nil {
-            let timeout=Timer(timeInterval:0.45,repeats:false){_ in reveal()}
+            let timeout=Timer(timeInterval:0.82,repeats:false){_ in MainActor.assumeIsolated { revealWhenReady(timedOut:true) }}
             showTimeout=timeout
             RunLoop.main.add(timeout,forMode:.common)
-            let tracking=Timer(timeInterval:0.12,repeats:true){_ in observe()}
+            let tracking=Timer(timeInterval:0.12,repeats:true){_ in MainActor.assumeIsolated { observe() }}
             follow=tracking
             RunLoop.main.add(tracking,forMode:.common)
             observe()
@@ -1085,7 +1416,7 @@ final class Agent:NSObject,NSApplicationDelegate {
     }
     func restartExpiry(){
         expiry?.invalidate()
-        let timer=Timer(timeInterval:cardDuration,repeats:false){ [weak self] _ in self?.hide() }
+        let timer=Timer(timeInterval:cardDuration,repeats:false){ [weak self] _ in MainActor.assumeIsolated { self?.hide() } }
         expiry=timer
         RunLoop.main.add(timer,forMode:.common)
     }
@@ -1143,10 +1474,53 @@ final class Agent:NSObject,NSApplicationDelegate {
                 }
             }
         }
+        var safeCount=0,hiddenCount=0
+        for origin in [CGPoint.zero,CGPoint(x:-800,y:230)] {
+            for displayWidth:CGFloat in [280,360,480,640,1736] {
+                for displayHeight:CGFloat in [200,400,800,1133] {
+                    let screen=NSRect(origin:origin,size:NSSize(width:displayWidth,height:displayHeight))
+                    for x in [screen.minX+12,screen.midX,screen.maxX-12] {
+                        for y in [screen.minY+18,screen.midY,screen.maxY-18] {
+                            let center=NSPoint(x:x,y:y)
+                            if let result=Placement.safeNextTo(center,visible:screen) {
+                                precondition(screen.insetBy(dx:7,dy:7).contains(result.frame))
+                                precondition(Placement.clearOfNativeMessage(result.frame,center:center),"safe placement overlaps head/body")
+                                safeCount+=1
+                            } else{hiddenCount+=1}
+                        }
+                    }
+                }
+            }
+        }
+        precondition(safeCount>0 && hiddenCount>0)
+        print("PASS message avoidance on narrow/tiny displays, safe detached fallback or no overlay",safeCount,hiddenCount)
         print("PASS 16170 bottom positions, short and full Dock, message clearance, pointer alignment")
         print("PASS side, pointer, body, reserved message space, both displays and edges",real.frame)
     }
     func integrationTest(_ dir:URL) {
+        #if REMIMATE_DEMO
+        func hasPet()->Bool {NSApp.windows.contains{$0.identifier?.rawValue=="independent-pet" && $0.isVisible}}
+        hostTick(simulated:.verified);hostTick(simulated:.absent)
+        let absentOK=hasPet()
+        hostTick(simulated:.verified)
+        precondition(absentOK && !hasPet())
+        hostTick(simulated:.absent);hostTick(simulated:.absent)
+        let floating=standalone!,view=floating.contentView as! IndependentPet
+        let originalPetOrigin=floating.frame.origin
+        func mouse(_ type:NSEvent.EventType,_ x:CGFloat)->NSEvent {
+            NSEvent.mouseEvent(with:type,location:NSPoint(x:x,y:60),modifierFlags:[],timestamp:1,
+                windowNumber:floating.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+        }
+        testFetch={finish in finish(nil)}
+        view.mouseDown(with:mouse(.leftMouseDown,50));view.mouseDragged(with:mouse(.leftMouseDragged,20));view.mouseUp(with:mouse(.leftMouseUp,20))
+        precondition(floating.frame.origin != originalPetOrigin && panel==nil)
+        view.mouseDown(with:mouse(.leftMouseDown,50));view.mouseUp(with:mouse(.leftMouseUp,50))
+        precondition(panel?.isVisible==true && !(panel!.frame.intersects(floating.frame)))
+        hide();testFetch=nil;cancelQuota();presentation=CardPresentationPolicy()
+        hostTick(simulated:.verified);precondition(!hasPet());hostTick(simulated:.unknown);precondition(!hasPet())
+        hostState = .absent
+        print("PASS independent fallback: verified, absent, drag, click, attached card, return and unknown")
+        #endif
         for (values,tint) in [(0...19,QuotaTint.red),(20...39,.yellow),(40...100,.green)] {
             for value in values {precondition(QuotaTint.forRemaining(value)==tint)}
         }
@@ -1203,6 +1577,36 @@ final class Agent:NSObject,NSApplicationDelegate {
             }
         }
         checkSidePlacement()
+        // Native zero-alpha fixture uses the same decision/apply/reveal gate
+        // as production. Assert the first ordered frame, not eventual frame.
+        let gateTarget=NativeHeadTarget(window:101,owner:42)
+        let headFrame=normal.frame
+        let sideFrame=headFrame.offsetBy(dx:width+tip,dy:0)
+        let gatePanel=NSPanel(contentRect:sideFrame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        gatePanel.isReleasedWhenClosed=false;gatePanel.alphaValue=0;gatePanel.ignoresMouseEvents=true
+        defer{gatePanel.close()}
+        var gate=HeadMessageObservation(),firstFrames=[NSRect]()
+        func gateTick(_ time:Double,_ timeout:Bool=false,_ permission:Bool=true){
+            let decision=gate.firstReveal(enabled:true,permitted:permission,target:gateTarget,now:time,timedOut:timeout)
+            decision.present(apply:{
+                gatePanel.setFrame(decision == .head ? headFrame:sideFrame,display:false)
+                return true
+            },reveal:{firstFrames.append(gatePanel.frame);gatePanel.orderFrontRegardless()})
+        }
+        gate.record(target:gateTarget,occupied:false,at:1)
+        gateTick(1.05);precondition(!gatePanel.isVisible && firstFrames.isEmpty)
+        gateTick(1.25);precondition(gatePanel.isVisible && firstFrames==[headFrame])
+        gatePanel.orderOut(nil);firstFrames.removeAll();gate.reset()
+        gate.record(target:gateTarget,occupied:true,at:2)
+        gateTick(2);precondition(firstFrames==[sideFrame])
+        gatePanel.orderOut(nil);firstFrames.removeAll();gate.reset()
+        gateTick(3);precondition(firstFrames.isEmpty && !gatePanel.isVisible)
+        gateTick(3.82,true);precondition(firstFrames==[sideFrame])
+        gatePanel.orderOut(nil);firstFrames.removeAll();gate.reset()
+        gateTick(4,false,false);precondition(firstFrames==[sideFrame])
+        gatePanel.orderOut(nil)
+        print("PASS first visible AppKit frame: stable clear head, occupied/timeout/denied safe side")
+
         var info:[String:Any]=[kCGWindowOwnerPID as String:pid_t(123),
                                kCGWindowLayer as String:NSWindow.Level.floating.rawValue,
                                kCGWindowBounds as String:["X":867,"Y":-115,"Width":1138,"Height":2145] as [String:NSNumber]]
@@ -1262,7 +1666,20 @@ final class Agent:NSObject,NSApplicationDelegate {
         renderer.check(dir)
         checkProfiles(dir,test,renderer,r)
         guard MotionPanel.checkContinuity(prefs) else {print("FAIL switching with hidden or unavailable artwork");exit(4)}
+        var aboutShown=false
+        test.aboutPrompt={aboutShown=true}
+        prefs.set(true,forKey:"stats.v1.dailyHistory")
+        prefs.set(true,forKey:"stats.v1.resetReminder")
+        prefs.set(true,forKey:"stats.v1.ipCheck")
         let simplified=test.appearanceMenu()
+        precondition(!simplified.items.contains{$0.title=="统计与提醒" || $0.title=="用量卡显示"})
+        prefs.removeObject(forKey:"stats.v1.dailyHistory");prefs.removeObject(forKey:"stats.v1.resetReminder");prefs.removeObject(forKey:"stats.v1.ipCheck")
+        guard let aboutIndex=simplified.items.firstIndex(where:{$0.title=="关于 RemiMate"}) else{fatalError("Missing About")}
+        simplified.performActionForItem(at:aboutIndex)
+        precondition(aboutShown)
+        test.aboutPrompt=nil
+        print("PASS RemiMate About menu action")
+
         precondition(simplified.items[1].title=="樱花白" && simplified.items[2].title=="月夜蓝")
         precondition(!simplified.items.contains{$0.title=="任务动作联动"})
         let privacy=simplified.items.first{$0.title=="数据与隐私"}!.submenu!
@@ -1271,6 +1688,44 @@ final class Agent:NSObject,NSApplicationDelegate {
             print("FAIL message avoidance must be a direct Data & Privacy menu item");exit(4)
         }
         precondition(!PrivacyFeature.mouse.allowed(prefs))
+        prefs.set(true,forKey:PrivacyFeature.screen.rawValue)
+        prefs.set("permissionNeeded",forKey:"headAreaStatus")
+        let pendingPrivacy=test.appearanceMenu().items.first{$0.title=="数据与隐私"}!.submenu!
+        precondition(pendingPrivacy.items[2].title=="消息避让（待系统授权）" && pendingPrivacy.items[2].state == .on)
+        var recoveryAttempts=0
+        test.screenRecovery={recoveryAttempts+=1}
+        pendingPrivacy.performActionForItem(at:2)
+        test.updateTime()
+        precondition(recoveryAttempts==1 && PrivacyFeature.screen.allowed(prefs) && test.toolTip?.contains("暂时侧边显示")==true)
+        test.screenRecovery=nil
+        prefs.removeObject(forKey:PrivacyFeature.screen.rawValue);prefs.removeObject(forKey:"headAreaStatus")
+        print("PASS existing message avoidance item shows missing system permission without changing consent")
+        var runModeActions=[RunMode]()
+        test.runModeChanged={mode in runModeActions.append(mode);prefs.set(mode.rawValue,forKey:RunMode.key)}
+        let modes=test.appearanceMenu().items.first{$0.title=="运行方式"}!.submenu!
+        precondition(modes.items.map(\.title)==["随 Codex 运行","独立运行"] && modes.items[0].state == .on && modes.items[1].state == .off)
+        modes.performActionForItem(at:1)
+        let selectedModes=test.appearanceMenu().items.first{$0.title=="运行方式"}!.submenu!
+        precondition(runModeActions==[.independent] && selectedModes.items[0].state == .off && selectedModes.items[1].state == .on)
+        prefs.removeObject(forKey:RunMode.key);test.runModeChanged=nil
+        let fallback=makeStatusMenu(mode:.independent,host:.absent)
+        precondition(fallback.items.first?.title=="显示用量卡" && fallback.items.first(where:{$0.title=="运行方式"})?.submenu?.items[1].state == .on)
+        precondition(fallback.items.contains{$0.title=="Codex 未运行 · 菜单栏独立使用"})
+        print("PASS mutually exclusive run mode menu, default, selected mode and independent menu-bar fallback without showing live UI")
+        var updateActions=[String]()
+        test.updateCheck={updateActions.append("check")}
+        test.updateToggle={updateActions.append("toggle");prefs.set(true,forKey:UpdateCheckPolicy.enabledKey)}
+        test.updateTitle={"发现 v1.4.0"}
+        prefs.set(true,forKey:UpdateCheckPolicy.installKey)
+        let updates=test.appearanceMenu().items.first{$0.title=="软件更新"}!.submenu!
+        precondition(updates.items[0].title.contains("发现 v1.4.0") && updates.items[1].state == .off && updates.items.count==2)
+        updates.performActionForItem(at:0);updates.performActionForItem(at:1)
+        precondition(updateActions==["check","toggle"] && test.appearanceMenu().items.first{$0.title=="软件更新"}!.submenu!.items[1].state == .on)
+        precondition(!PrivacyFeature.sessions.allowed(prefs) && !PrivacyFeature.online.allowed(prefs))
+        test.updateCheck=nil;test.updateToggle=nil;test.updateTitle=nil
+        prefs.removeObject(forKey:UpdateCheckPolicy.enabledKey)
+        prefs.removeObject(forKey:UpdateCheckPolicy.installKey)
+        print("PASS update menu explicit action, auto-check default off and isolated consent")
         print("PASS direct message avoidance, simplified permissions, no separate motion switch, appearance labels")
         // Use the isolated preferences from this fixture, never the real
         // installed helper settings or a real account.
@@ -1406,17 +1861,19 @@ final class Agent:NSObject,NSApplicationDelegate {
             try! bm.representation(using:.png,properties:[:])!.write(to:dir.appendingPathComponent("示例.png"))
             let initial=self.expiry!
             precondition(abs(initial.fireDate.timeIntervalSinceNow-5)<0.35)
-            if self.anchor.motionCenter != nil {
+            if let target=self.anchor.headTarget {
                 let original=window.frame
-                self.headOccupied=true
+                self.previewHeadAvoidance=true
+                self.headObservation.record(target:target,occupied:true,at:ProcessInfo.processInfo.systemUptime)
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.28){
                     precondition(window.frame.width==width+tip && v.bounds.size==window.frame.size && self.expiry===initial)
                     precondition(window.frame==self.anchor.placement(occupied:true)?.frame)
                     print("Live side frame",window.frame)
-                    self.headOccupied=false
+                    self.headObservation.record(target:target,occupied:false,at:ProcessInfo.processInfo.systemUptime)
                 }
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.61){
                     precondition(window.frame==original && v.bounds.size==original.size && self.expiry===initial)
+                    self.previewHeadAvoidance=nil
                     print("PASS live top -> side -> top without restarting timer or replacing panel")
                 }
             }
@@ -1493,7 +1950,7 @@ final class Agent:NSObject,NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline:.now()+12){fputs("No completion event\n",stderr);exit(3)}
     }
 }
-let delegate=Agent()
+let delegate=MainActor.assumeIsolated { Agent() }
 app.setActivationPolicy(.accessory)
 app.delegate=delegate
 app.run()

@@ -207,11 +207,15 @@ struct MotionReader {
         }
         guard end>offset else{return []}
         let start=max(offset,end-min(end,1048576))
+        var midLine=false
+        if start>0,(try? handle.seek(toOffset:start-1)) != nil,let previous=try? handle.read(upToCount:1) {midLine=previous.first != 10}
         guard (try? handle.seek(toOffset:start)) != nil,
               let data=try? handle.read(upToCount:Int(end-start)),let stop=data.lastIndex(of:10) else{return []}
         offset=start+UInt64(stop+1)
         var events=[Signal]()
-        for line in data[..<stop].split(separator:10) {
+        let first=midLine ? (data.firstIndex(of:10).map{$0+1} ?? stop+1):0
+        guard first<=stop else{return []}
+        for line in data[first..<stop].split(separator:10) {
             if let signal=parse(line,since:since,time:time){events.append(signal)}
         }
         return events

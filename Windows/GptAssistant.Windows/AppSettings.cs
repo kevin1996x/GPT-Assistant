@@ -13,6 +13,9 @@ internal sealed record AppSettings
     public string Theme { get; init; } = "system";
     public CardTriggerSettings CardTriggers { get; init; } = new();
     public bool Floating { get; init; } = true;
+    public string RuntimeMode {get;init;}=RunMode.Independent;
+    public bool AutoCheckUpdates {get;init;}
+    public long LastUpdateCheckUnix {get;init;}
     public string? CodexCli { get; init; }
     private static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GPT Assistant");
     private static readonly string FilePath = Path.Combine(Folder, "settings.json");
@@ -27,6 +30,7 @@ internal sealed record AppSettings
             {
                 Privacy = settings.Privacy ?? new(),
                 CardTriggers = (settings.CardTriggers ?? new()).Normalize(),
+                RuntimeMode = RunMode.Normalize(settings.RuntimeMode),
                 Profile = Profiles.Valid(settings.Profile) ? settings.Profile : "remielle",
                 Theme = settings.Theme is "system" or "light" or "dark" ? settings.Theme : "system"
             };
@@ -86,7 +90,27 @@ internal static class StartupPreference
         catch { return false; }
     }
 
-    public static bool Set(bool enabled)
+    // Only the app's own exact quoted portable executable command may be
+    // migrated, and only after the user explicitly confirms the old value.
+    internal static bool IsOwnOtherCommand(string? existing,string? current)
+    {
+        if(string.IsNullOrEmpty(existing)||string.IsNullOrEmpty(current)||string.Equals(existing,current,StringComparison.OrdinalIgnoreCase)||
+            existing.Length<3||existing[0]!='"'||existing[^1]!='"')return false;
+        string path=existing[1..^1];
+        return !path.Contains('"')&&Path.IsPathFullyQualified(path)&&!path.StartsWith(@"\",StringComparison.Ordinal)&&!path.StartsWith("/",StringComparison.Ordinal)&&
+            string.Equals(Path.GetFileName(path),"GptAssistant.Windows.exe",StringComparison.OrdinalIgnoreCase);
+    }
+    public static string? PreviousOwnCommand()
+    {
+        try
+        {
+            using var key=Registry.CurrentUser.OpenSubKey(Key);
+            var existing=key?.GetValue(Entry) as string;
+            return IsOwnOtherCommand(existing,ExpectedCommand())?existing:null;
+        }
+        catch{return null;}
+    }
+    public static bool Set(bool enabled,string? confirmedPrevious=null)
     {
         try
         {
@@ -94,7 +118,8 @@ internal static class StartupPreference
             var command = ExpectedCommand();
             if (key is null || command is null) return false;
             var existing = key.GetValue(Entry) as string;
-            if (existing is not null && !string.Equals(existing, command, StringComparison.OrdinalIgnoreCase)) return false;
+            if (existing is not null && !string.Equals(existing, command, StringComparison.OrdinalIgnoreCase)&&
+                !(enabled&&string.Equals(existing,confirmedPrevious,StringComparison.Ordinal)&&IsOwnOtherCommand(existing,command)))return false;
             if (enabled) key.SetValue(Entry, command, RegistryValueKind.String);
             else if (existing is not null) key.DeleteValue(Entry, false);
             return Enabled() == enabled;

@@ -98,6 +98,50 @@ internal static class PublisherTrust
         catch { return Array.Empty<string>(); }
     }
 
+    // Require a GUI-subsystem image, excluding the console Codex CLI.
+    // An exact registered Codex Store path permits its ChatGPT product name;
+    // a separately signed standalone Codex GUI must have precise Codex metadata.
+    private static string[] OfficialStoreDesktopPaths()
+    {
+        const string family="OpenAI.Codex_2p2nqsd0c76g0";
+        try
+        {
+            var manager=new global::Windows.Management.Deployment.PackageManager();
+            return manager.FindPackagesForUser(string.Empty,family)
+                .Where(package=>package.Id.FamilyName==family&&package.Id.Name=="OpenAI.Codex"&&
+                    package.SignatureKind==global::Windows.ApplicationModel.PackageSignatureKind.Store&&package.Status.VerifyIsOK())
+                .SelectMany(package=>new[]{"Codex.exe","ChatGPT.exe",Path.Combine("app","Codex.exe"),Path.Combine("app","ChatGPT.exe")}
+                    .Select(name=>Path.GetFullPath(Path.Combine(package.InstalledLocation.Path,name))))
+                .ToArray();
+        }
+        catch{return Array.Empty<string>();}
+    }
+    public static FileStream? OpenVerifiedCodexDesktop(string? path,out bool candidate)
+    {
+        candidate=false;
+        if(string.IsNullOrWhiteSpace(path)) {candidate=true;return null;}
+        try
+        {
+            if(!new[]{"codex.exe","chatgpt.exe"}.Contains(Path.GetFileName(path),StringComparer.OrdinalIgnoreCase))return null;
+            if(!IsLocalRegularFile(path)){candidate=true;return null;}
+            using var image=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+            bool? gui=GptAssistant.Core.DesktopImage.IsGui(image);
+            if(gui==false)return null;
+            if(gui!=true){candidate=true;return null;}
+            var version=FileVersionInfo.GetVersionInfo(path);
+            bool standalone=new[]{"Codex","OpenAI Codex"}.Contains(version.ProductName?.Trim(),StringComparer.OrdinalIgnoreCase)&&
+                string.Equals(version.OriginalFilename?.Trim(),"codex.exe",StringComparison.OrdinalIgnoreCase);
+            bool store=OfficialStoreDesktopPaths().Contains(path,StringComparer.OrdinalIgnoreCase);
+            candidate=standalone||store||string.Equals(Path.GetFileName(path),"codex.exe",StringComparison.OrdinalIgnoreCase)||
+                new[]{"Codex","OpenAI Codex"}.Contains(version.ProductName?.Trim(),StringComparer.OrdinalIgnoreCase);
+            if(!standalone&&!store)return null;
+            var result=OpenVerified(path,cli:false);
+            if(result is not null&&GptAssistant.Core.DesktopImage.IsGui(result)!=true){result.Dispose();return null;}
+            return result;
+        }
+        catch {candidate=true;return null;}
+    }
+
     // Only offer a verified official Store install; never search PATH or launch it.
     public static string? FindVerifiedStoreCli()
     {
@@ -351,14 +395,14 @@ internal sealed class CalibratedTarget : IDisposable
         try
         {
             if (!Native.GetClientRect(Window, out var client)) return true;
-            int w = Math.Clamp(pet.Width, 30, 140), h = Math.Clamp(pet.Height / 3, 12, 70);
-            int cx = pet.Left + pet.Width / 2, y = pet.Top - 8;
+            var probe=PlacementPolicy.HeadProbe(pet);
+            int w=probe.Width-1,h=probe.Height-1,y=probe.Bottom-1;
             uint? first = null;
             int variation = 0;
             for (int row = 0; row < 3; row++)
             for (int col = 0; col < 7; col++)
             {
-                var p = new Native.Point(cx - w / 2 + (w * col / 6), y - h * row / 2);
+                var p = new Native.Point(probe.Left + (w * col / 6), y - h * row / 2);
                 if (Native.RootAt(p.Pixel) != Window || !Native.ScreenToClient(Window, ref p) || !client.Pixel.Contains(p.Pixel))
                     return true;
                 uint value = Native.GetPixel(dc, p.X, p.Y);

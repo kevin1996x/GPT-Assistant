@@ -22,7 +22,7 @@ extension Limits {
 }
 
 // Thread-safe revocation checked before starting and during the bounded RPC.
-final class QuotaCancellation {
+final class QuotaCancellation: @unchecked Sendable {
     private let lock=NSLock()
     private var stopped=false
     func cancel(){lock.lock();stopped=true;lock.unlock()}

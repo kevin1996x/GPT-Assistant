@@ -26,4 +26,4 @@ if ! /bin/launchctl print "$gui/$label" >/dev/null 2>&1; then
     fi
 fi
 /bin/launchctl kickstart "$gui/$label"
-echo '已恢复，助手仅在 Codex 桌面端运行期间常驻。'
+echo '已恢复，助手按已选择的运行方式启动。'

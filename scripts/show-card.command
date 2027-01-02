@@ -11,8 +11,8 @@ if [[ ! -d "$app" || -L "$app" || ! -x "$exe" || "$(/usr/bin/plutil -extract CFB
 fi
 /usr/bin/codesign --verify --deep --strict "$app" || { echo "程序资源损坏，请重新安装已验证的助手。"; exit 1; }
 # Use AppKit process identity, not Apple Events or screen permissions.
-if [[ "$(/usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); function run() { return $.NSRunningApplication.runningApplicationsWithBundleIdentifier("com.openai.codex").count > 0 ? "running" : "closed"; }' 2>/dev/null || true)" != running ]]; then
-  echo "请先打开 Codex，然后重新双击本命令。"
+if [[ "$(/usr/bin/defaults read local.remielle.usage runMode.v1 2>/dev/null || true)" != independent && "$(/usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); function run() { return $.NSRunningApplication.runningApplicationsWithBundleIdentifier("com.openai.codex").count > 0 ? "running" : "closed"; }' 2>/dev/null || true)" != running ]]; then
+  echo "请先打开 Codex；若需独立运行，可在助手菜单中切换后再使用本命令。"
   exit 1
 fi
 # Only launchd starts the listener. Never start a second copy via open.

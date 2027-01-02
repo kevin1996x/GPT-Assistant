@@ -3,13 +3,19 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# -eq 0 ]] || { echo "Usage: bash scripts/package-macos.sh" >&2; exit 2; }
-app="$PWD/build/private/RemielleUsage.app"
+app="$PWD/build/private/RemielleUsage.app.backup"
 info="$app/Contents/Info.plist"
 [[ -d "$app" && ! -L "$app" && "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$info")" == local.remielle.usage ]] || exit 1
 /usr/bin/codesign --verify --deep --strict "$app"
 [[ "$(/usr/bin/lipo -archs "$app/Contents/MacOS/RemielleUsage")" == arm64 ]] || exit 1
 version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$info")"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+[[ "$(/usr/bin/plutil -extract GPTAssistantPrivateLumen raw "$info" 2>/dev/null || true)" != true ]] || { echo 'Private icon detected; public package refused.' >&2; exit 1; }
+[[ "$(/usr/bin/plutil -extract GPTAssistantPrivateAppIcon raw "$info" 2>/dev/null || true)" == false ]] || { echo 'Private app icon detected; public package refused.' >&2; exit 1; }
+[[ ! -e "$app/Contents/Resources/Remielle-AppIcon.icns" && ! -L "$app/Contents/Resources/Remielle-AppIcon.icns" ]] || { echo 'Private app icon resource detected; public package refused.' >&2; exit 1; }
+if /usr/bin/plutil -extract CFBundleIconFile raw "$info" >/dev/null 2>&1 || /usr/bin/plutil -extract CFBundleIconName raw "$info" >/dev/null 2>&1; then
+    echo 'Unexpected app icon metadata; public package refused.' >&2; exit 1
+fi
 # Prevent accidentally shipping a private user-supplied icon. Compare to the
 # independently generated public demo graphic before creating any archive.
 work="$(mktemp -d "${TMPDIR:-/tmp}/gpt-assistant-pack.XXXXXXXX")"
