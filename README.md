@@ -68,7 +68,7 @@ Windows 可独立显示助手，不依赖 Codex 原生宠物加载。可选的�
 
 - `GPT-Assistant-1.4.0-macOS-arm64.zip`：Mac 辅助程序及四角色图集，包含可选原生桌宠目录。
 - `GPT-Assistant-1.4.0-win-x64.zip`：Windows x64 独立程序（Intel / AMD）。
-- `remielle-codex-v2.zip`、`xiaobai-a.zip`、`xiaobai-b.zip`、`xiaobai-c.zip`：四款 Codex v2 原生桌宠资源。
+- 四款原生桌宠资源包含在 macOS 安装包的 `pets/` 目录中，也可从源码 [pets](pets/) 获取；1.4 起不再单独发布桌宠 ZIP。
 - `SHA256SUMS.txt`：下载完整性校验。
 
 ## macOS 安装与使用

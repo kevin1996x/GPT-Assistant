@@ -68,7 +68,7 @@ From [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/late
 
 - `GPT-Assistant-1.4.0-macOS-arm64.zip`: Mac companion, four matching atlases and optional native-pet directories.
 - `GPT-Assistant-1.4.0-win-x64.zip`: Windows x64 companion (Intel / AMD).
-- `remielle-codex-v2.zip`, `xiaobai-a.zip`, `xiaobai-b.zip`, `xiaobai-c.zip`: native Codex v2 pet resources. See [pets](pets/).
+- Native pet resources are bundled in the macOS archive's `pets/` directory and available in the source [pets](pets/) directory. Separate pet ZIPs are no longer published starting from 1.4.
 - `SHA256SUMS.txt`: verify each archive.
 
 ## Install and use on macOS
