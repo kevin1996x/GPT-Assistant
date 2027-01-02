@@ -7,8 +7,16 @@ enum RunMode:String,CaseIterable {
         preferences.string(forKey:key).flatMap(Self.init(rawValue:)) ?? .followCodex
     }
     func permitsLaunch(host:DesktopHostObservation)->Bool {self == .independent || host != .absent}
-    func needsStatusFallback(host:DesktopHostObservation)->Bool {self == .independent || host == .unknown}
+    func needsStatusFallback(host:DesktopHostObservation,hidden:Bool=false,recoveryAvailable:Bool=false)->Bool {
+        if host == .unknown {return true}
+        return self == .independent && (!hidden || !recoveryAvailable)
+    }
     var label:String {self == .followCodex ? "随 Codex 运行":"独立运行"}
+}
+enum StatusIconPreference {
+    static let key="hideStatusIcon.v1"
+    static func hidden(_ prefs:UserDefaults)->Bool {prefs.bool(forKey:key)}
+    static func toggle(_ prefs:UserDefaults){prefs.set(!hidden(prefs),forKey:key)}
 }
 enum DesktopHostObservation {case verified,absent,unknown}
 struct HostLifecycle {

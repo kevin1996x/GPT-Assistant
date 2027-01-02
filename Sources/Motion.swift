@@ -124,6 +124,15 @@ enum SessionFile {
 // precedes the user's answer, so only the reply marker clears that wait.
 struct MotionReader {
     private var turn:String?
+    private var tokenTracker=TokenUsageTracker()
+    private var collectingTokens=false
+    private var tokenReports=[UUID:TokenTaskReport]()
+    private mutating func remember(_ report:TokenTaskReport) {tokenReports[report.key]=report}
+    mutating func drainTokenReports()->[TokenTaskReport] {
+        let reports=Array(tokenReports.values);tokenReports.removeAll(keepingCapacity:true);return reports
+    }
+    mutating func endTokenTracking(at now:Double)->TokenTaskReport? {tokenTracker.invalidate(at:now,ending:true)}
+    mutating func resetTokenTracking(){tokenTracker=TokenUsageTracker();tokenReports.removeAll();collectingTokens=false}
     private var pending=Set<String>()
     private mutating func ask(_ id:String,_ key:String)->Signal? {
         let first=pending.isEmpty
@@ -135,6 +144,16 @@ struct MotionReader {
         return .reply(id)
     }
     private var offset:UInt64=0
+    // The last observed EOF can be ahead of the last complete line. An
+    // unfinished record must not be decoded or repeatedly read on every tick.
+    private var observedEnd:UInt64?
+    var activeTurn:Bool {tokenTracker.current != nil || turn != nil}
+    func sizeChanged(_ file:URL,root:URL)->Bool {
+        guard let handle=SessionFile.open(file,root:root) else{return false}
+        defer {try? handle.close()}
+        guard let end=try? handle.seekToEnd() else{return false}
+        return end != observedEnd
+    }
     private var prefixHash:Int?
     private var prefixLength=0
     private struct Row:Decodable {
@@ -189,8 +208,14 @@ struct MotionReader {
         if p.type=="function_call_output",let call=p.call_id {return resolve(id,"sync:"+call)}
         return nil
     }
-    mutating func read(_ file:URL,root:URL?=nil,since:Double,time:(String)->Double)->[Signal] {
-        guard let handle=SessionFile.open(file,root:root) else{return []}
+    mutating func read(_ file:URL,root:URL?=nil,since:Double,tokenSince:Double?=nil,collectTokens:Bool=false,time:(String)->Double)->[Signal] {
+        let now=Date().timeIntervalSince1970
+        tokenReports.removeAll(keepingCapacity:true)
+        if !collectTokens && collectingTokens {resetTokenTracking()}
+        guard let handle=SessionFile.open(file,root:root) else{
+            if collectTokens,let lost=tokenTracker.invalidate(at:now,ending:true){remember(lost)}
+            return []
+        }
         defer{try? handle.close()}
         guard let end=try? handle.seekToEnd() else{return []}
         // Detect replacement even when the new file is longer than the old one.
@@ -198,17 +223,42 @@ struct MotionReader {
         if offset>0 {
             guard (try? handle.seek(toOffset:0)) != nil else{return []}
             let prefix=try? handle.read(upToCount:prefixLength)
-            if end<offset || prefix?.hashValue != prefixHash {self=MotionReader()}
+            if end<offset || prefix?.hashValue != prefixHash {
+                let lost=collectTokens ? tokenTracker.invalidate(at:now,ending:true):nil;self=MotionReader()
+                if let lost=lost {remember(lost)}
+            }
         }
+        observedEnd=end
+        let limit:UInt64=collectTokens ? UInt64(TokenUsageTracker.readLimit):1048576
         if offset==0 {
             prefixLength=Int(min(end,128))
             guard (try? handle.seek(toOffset:0)) != nil else{return []}
             prefixHash=(try? handle.read(upToCount:prefixLength))?.hashValue
         }
+        if collectTokens && !collectingTokens {
+            // Do not read any extra metadata until the independent stats opt-in.
+            collectingTokens=true
+            if (try? handle.seek(toOffset:0)) != nil,
+               let origin=try? handle.read(upToCount:Int(min(end,65536))),let stop=origin.firstIndex(of:10) {
+                tokenTracker.inspectOrigin(Data(origin[..<stop]),fullFileStart:offset==0 && end<=limit)
+            }
+            // When consent changes the animation cursor can already be mid-turn.
+            // Prime only the meter, never replay motion or completion signals.
+            if offset>0,let cutoff=tokenSince {
+                let length=min(offset,1048576)
+                if (try? handle.seek(toOffset:offset-length)) != nil,
+                   let tail=try? handle.read(upToCount:Int(length)) {
+                    for line in tail.split(separator:10).dropFirst(offset>length ? 1:0) {
+                        _=tokenTracker.ingest(line,since:cutoff,now:now,time:time)
+                    }
+                }
+            }
+        }
         guard end>offset else{return []}
-        let start=max(offset,end-min(end,1048576))
+        let start=max(offset,end-min(end,limit))
         var midLine=false
         if start>0,(try? handle.seek(toOffset:start-1)) != nil,let previous=try? handle.read(upToCount:1) {midLine=previous.first != 10}
+        if collectTokens,(start>offset || midLine),let lost=tokenTracker.invalidate(at:now,ending:false){remember(lost)}
         guard (try? handle.seek(toOffset:start)) != nil,
               let data=try? handle.read(upToCount:Int(end-start)),let stop=data.lastIndex(of:10) else{return []}
         offset=start+UInt64(stop+1)
@@ -217,6 +267,7 @@ struct MotionReader {
         guard first<=stop else{return []}
         for line in data[first..<stop].split(separator:10) {
             if let signal=parse(line,since:since,time:time){events.append(signal)}
+            if collectTokens {for report in tokenTracker.ingest(line,since:tokenSince ?? since,now:now,time:time) {remember(report)}}
         }
         return events
     }

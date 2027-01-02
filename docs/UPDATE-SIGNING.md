@@ -1,24 +1,24 @@
-# 1.3 软件更新开发说明 / Update development
+# 1.4 软件更新开发说明 / Update development
 
-本分支是 **1.3.0 发布候选，非正式发布**。用量卡右键「软件更新」：
+本分支是 **1.4.0 开发候选，非正式发布**。用量卡右键「软件更新」：
 - 检查更新：只读取官方 GitHub stable release 版本号，手动显示结果。
 - 自动检查更新：默认关闭；明确同意后，每日最多一次后台检查，在检查更新菜单显示新版本。关闭即撤销后台检查；此授权不等于自动下载或安装。
 - GitHub API 无需账户登录。不上传 Codex 会话、账户、额度、设备标识，不使用绑定账户的 Cookie/凭据。
 
-**1.3 macOS release candidate: signed manual download only.** The independent public verification key is pinned. When the user chooses “验签下载”, the app authenticates the release manifest, verifies the exact archive size and SHA-256, checks the canonical archive layout, then extracts a private temporary validation copy to check application metadata, code signature and Apple Silicon architecture. Nothing is executed during validation. The verified original ZIP receives quarantine metadata and the user explicitly chooses to open it or reveal it in Finder. The user double-clicks install.command and handles any macOS security prompts. Existing settings and the previous-version backup are preserved by the installer. The 1.3 updater does not invoke the independent installation worker; Gatekeeper is never bypassed. No Apple developer certificate is claimed. See the separate signed worker/transaction research below; it is not a 1.3 unattended installation feature.
+**1.4 macOS release: signed manual download only.** The independent public verification key is pinned. When the user chooses “验签下载”, the app authenticates the release manifest, verifies the exact archive size and SHA-256, checks the canonical archive layout, then extracts a private temporary validation copy to check application metadata, code signature and Apple Silicon architecture. Nothing is executed during validation. The verified original ZIP receives quarantine metadata and the user explicitly chooses to open it or reveal it in Finder. The user double-clicks install.command and handles any macOS security prompts. Existing settings and the previous-version backup are preserved by the installer. The 1.4 updater does not invoke the independent installation worker; Gatekeeper is never bypassed. No Apple developer certificate is claimed. See the separate signed worker/transaction research below; it is not a 1.4 unattended installation feature.
 
 ## 发行清单 / Signed release manifest
 
 Generate the **unsigned** exact-byte JSON from CI-verified portable ZIPs; the tool refuses unsafe archive names, invalid archives, demo/private Mac bundles, version mismatch, and nonpublic icon pixels. Only pass vetted public deliverables. The archive name is versioned and the manifest schema identifies the exact repository and platform.
 
 ```sh
-python3 scripts/create-update-manifest.py --version 1.3.0 --build 28 \
+python3 scripts/create-update-manifest.py --version 1.4.0 --build 37 \
   --output /staging/update-manifest.json \
-  /staging/GPT-Assistant-1.3.0-macOS-arm64.zip \
-  /staging/GPT-Assistant-1.3.0-win-x64.zip
+  /staging/GPT-Assistant-1.4.0-macOS-arm64.zip \
+  /staging/GPT-Assistant-1.4.0-win-x64.zip
 ```
 
-1.3 Windows releases target x64 only; the public manual ZIP contains the main PE32+ AMD64 executable (matching file/product semantic version), with no Updater directory or automatic-install worker. The macOS bundle and independent worker are validated as described below. Keep the exact JSON bytes (do not reformat after signing). Sign with an **independent** maintainer-controlled P-256 key using SHA-256 and the standard DER ECDSA signature encoding. Example with a pre-existing protected key:
+1.4 Windows releases target x64 only; the public manual ZIP contains the main PE32+ AMD64 executable (matching file/product semantic version), with no Updater directory or automatic-install worker. The macOS bundle and independent worker are validated as described below. Keep the exact JSON bytes (do not reformat after signing). Sign with an **independent** maintainer-controlled P-256 key using SHA-256 and the standard DER ECDSA signature encoding. Example with a pre-existing protected key:
 
 ```sh
 openssl dgst -sha256 -sign /protected/maintainer-update-key.pem \
@@ -33,7 +33,7 @@ Publish the stable ZIP and exact signed JSON/signature as matching Release asset
 
 ## macOS worker / macOS 升级事务
 
-The 1.3 menu has no automatic-install control. “验签下载” performs the public-signature and archive verification and native Apple Silicon/code-signature checks described above, sets quarantine and offers an explicit “打开安装包” action. It neither invokes the worker nor executes scripts, and code-signature validation is not Gatekeeper trust/notarization. The worker implementation and its offline security tests are retained for later separately authorized, system-trusted installations.
+The 1.4 menu has no automatic-install control. “验签下载” performs the public-signature and archive verification and native Apple Silicon/code-signature checks described above, sets quarantine and offers an explicit “打开安装包” action. It neither invokes the worker nor executes scripts, and code-signature validation is not Gatekeeper trust/notarization. The worker implementation and its offline security tests are retained for later separately authorized, system-trusted installations.
 
 1. A separate worker, compiled and code-signed inside the application, is copied to a unique owner-only update staging directory. A uniquely named temporary launchd job is used instead of spawning the worker as a child of the assistant service. The application bundle is verified before copying the worker. No persistent LaunchAgent is written for the worker.
 2. The worker verifies the release signature and target version/build independently, copies and hashes the archive again, parses every local and central ZIP entry, checks paths/types/duplicates/local offsets and bounded expanded size, then extracts with system ditto into a fresh private directory and scans the extracted tree for symlinks, hardlinks and unexpected file types.
@@ -45,11 +45,11 @@ Verified locally: constrained ZIP preflight on actual public development package
 
 ## Windows portable updater / Windows 便携版更新
 
-1.3 Windows x64 permits manual checking, opt-in automatic checking, and explicit signed download. It verifies the independent release signature, canonical platform and archive byte size/SHA-256. The user opens the downloaded package, exits the old program, extracts it manually and launches the new executable; existing settings at `%LOCALAPPDATA%\GPT Assistant\settings.json` remain outside the portable app folder. No updater worker is distributed or invoked; no unattended extraction/replacement, process termination, Authenticode trust claim or SmartScreen/UAC bypass is made. The separate managed-install worker and transaction fixtures are future research, not part of this release.
+1.4 Windows x64 permits manual checking, opt-in automatic checking, and explicit signed download. It verifies the independent release signature, canonical platform and archive byte size/SHA-256. The user opens the downloaded package, exits the old program, extracts it manually and launches the new executable; existing settings at `%LOCALAPPDATA%\GPT Assistant\settings.json` remain outside the portable app folder. No updater worker is distributed or invoked; no unattended extraction/replacement, process termination, Authenticode trust claim or SmartScreen/UAC bypass is made. The separate managed-install worker and transaction fixtures are future research, not part of this release.
 
 ## Before enabling production automatic installation
 
-- Use the owner-approved signing key for intended releases only; arrange a Gatekeeper-accepted distribution signature/notarization before a future unattended-install feature. 1.3 remains manual installation. No paid account or Apple signing certificate is claimed.
+- Use the owner-approved signing key for intended releases only; arrange a Gatekeeper-accepted distribution signature/notarization before a future unattended-install feature. 1.4 remains manual installation. No paid account or Apple signing certificate is claimed.
 - Validate the independent launchd worker and rollback on a dedicated test installation/VM (never the user's working assistant).
 - Windows: obtain appropriate trusted Authenticode-signed app and worker releases, and exercise the independent worker on a dedicated Windows test installation; confirm actual NTFS sharing, system trust evaluation, rollback and startup readiness. Never replace a shared Download directory or launch unsigned files.
 - Test signed fixture upgrades, interrupted extraction, invalid signature/hash/size, wrong platform/version, version downgrade, locked files and real restart/rollback on Mac and Windows before opening UI installation controls. Verify GitHub Release publication and live end-to-end update using a dedicated test installation, not the user's active app.

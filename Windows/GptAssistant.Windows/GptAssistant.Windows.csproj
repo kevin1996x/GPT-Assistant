@@ -8,14 +8,23 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.3.0</Version>
-    <AssemblyVersion>1.3.0.0</AssemblyVersion>
-    <FileVersion>1.3.0.0</FileVersion>
+    <Version>1.4.0</Version>
+    <AssemblyVersion>1.4.0.0</AssemblyVersion>
+    <FileVersion>1.4.0.0</FileVersion>
     <AssemblyName>GptAssistant.Windows</AssemblyName>
     <Product>RemiMate</Product>
     <Description>RemiMate Codex desktop companion</Description>
     <RootNamespace>GptAssistant.Windows</RootNamespace>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(PanelFixture)' == 'true'">
+    <AssemblyName>RemiMate.PanelFixture</AssemblyName>
+    <DefineConstants>$(DefineConstants);PANEL_FIXTURE</DefineConstants>
+    <OutputType>Exe</OutputType>
+    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PanelFixture)' == 'true'">
+    <Compile Include="../GptAssistant.Core.Tests/PlacementRegressionFixtures.cs" Link="PlacementRegressionFixtures.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../GptAssistant.Core/GptAssistant.Core.csproj" />
     <Content Include="../Assets/assistant/**/*">

@@ -1,6 +1,7 @@
 import AppKit
 import CoreServices
 import Foundation
+import OSLog
 
 // Parse quota/lifecycle fields from bounded local session records; the raw records may contain conversation text. No conversation text is retained or uploaded.
 struct WindowQuota: Decodable {
@@ -194,7 +195,54 @@ final class Observer {
     private var seen=[String]()
     var completed: ((Sample)->Void)?
     var motion: ((Signal)->Void)?
+    var tokenChanged: ((TokenBatchSnapshot)->Void)?
+    private var tokenBook=TokenBatchBook()
+    private var tokenEnabled=false
+    private var tokenSince=Date().timeIntervalSince1970
+    func setTokenEnabled(_ enabled:Bool){
+        guard tokenEnabled != enabled else{return}
+        tokenEnabled=enabled;tokenSince=Date().timeIntervalSince1970;tokenBook.clear()
+        stopPolling()
+        for key in Array(readers.keys) {
+            readers[key]?.resetTokenTracking()
+            if enabled,readers[key]?.activeTurn==true {followAppends(key)}
+        }
+        tokenChanged?(tokenSnapshot())
+    }
+    func tokenSnapshot(now:Double=Date().timeIntervalSince1970)->TokenBatchSnapshot {tokenBook.snapshot(at:now)}
     private var readers=[String:MotionReader]()
+    // FSEvents may deliver creation but no subsequent writes until the
+    // producer closes its fd. Probe only known paths, on the same main queue
+    // as changed(), with no directory scans or second accounting cursor.
+    private var pollTimer:Timer?
+    private var probes=[(path:String,until:Double)]()
+    private func stopPolling(){
+        pollTimer?.invalidate();pollTimer=nil;probes.removeAll()
+    }
+    private func followAppends(_ path:String){
+        guard tokenEnabled,let reader=readers[path] else{return}
+        probes.removeAll{$0.path==path}
+        // Briefly cover file creation before the first complete start row.
+        let lifetime:Double=reader.activeTurn ? 3600:30
+        probes.append((path,ProcessInfo.processInfo.systemUptime+lifetime))
+        guard pollTimer==nil else{return}
+        let timer=Timer(timeInterval:1,repeats:true){[weak self] _ in self?.pollAppends()}
+        timer.tolerance=0.1
+        pollTimer=timer;RunLoop.main.add(timer,forMode:.common)
+    }
+    private func pollAppends(){
+        let now=ProcessInfo.processInfo.systemUptime
+        for _ in 0..<min(4,probes.count) {
+            guard tokenEnabled,!probes.isEmpty else{break}
+            let probe=probes.removeFirst()
+            guard probe.until>now,let reader=readers[probe.path] else{continue}
+            let file=URL(fileURLWithPath:probe.path)
+            if pending[probe.path]==nil,reader.sizeChanged(file,root:folder) {
+                consume(file)
+            } else {probes.append(probe)}
+        }
+        if probes.isEmpty {stopPolling()}
+    }
     init(_ directory:URL){folder=directory.standardizedFileURL}
     func begin()->Bool {
         var ctx=FSEventStreamContext(version:0,info:Unmanaged.passUnretained(self).toOpaque(),retain:nil,release:nil,copyDescription:nil)
@@ -213,32 +261,47 @@ final class Observer {
         FSEventStreamSetDispatchQueue(s,DispatchQueue.main)
         return FSEventStreamStart(s)
     }
-    func changed(_ path:String) {
-        let file=URL(fileURLWithPath:path).standardizedFileURL
-        guard file.path.hasPrefix(folder.path+"/"),file.lastPathComponent.hasPrefix("rollout-") else{return}
-        if pending[path] != nil || pending.count>=128 {return}
+    func changed(_ rawPath:String) {
+        let file=URL(fileURLWithPath:rawPath).standardizedFileURL
+        let path=file.path
+        guard path.hasPrefix(folder.path+"/"),file.lastPathComponent.hasPrefix("rollout-"),file.pathExtension=="jsonl" else{return}
+        if pending[path] != nil {return}
+        if pending.count>=128 {if tokenEnabled {tokenBook.noteGap();tokenChanged?(tokenSnapshot())};return}
         let token=generation
         let work=DispatchWorkItem { [weak self] in
             guard let self=self,self.generation==token else{return}
             self.pending[path]=nil
-            if self.motion != nil {
-                if self.readers.count>=128,self.readers[path]==nil,let old=self.readers.keys.first {
-                    self.readers[old]=nil
-                }
-                let signals=self.readers[path,default:MotionReader()].read(file,root:self.folder,since:max(self.start,Date().timeIntervalSince1970-30),time:timeOf)
-                for signal in signals {self.motion?(signal)}
-            }
-            guard let sample=readCompletion(file,root:self.folder,since:max(self.start,Date().timeIntervalSince1970-30)),!self.seen.contains(sample.id) else{return}
-            self.seen.append(sample.id)
-            if self.seen.count>100 {self.seen.removeFirst()}
-            self.completed?(sample)
+            self.consume(file)
         }
         pending[path]=work
         DispatchQueue.main.asyncAfter(deadline:.now()+0.38,execute:work)
     }
+    private func consume(_ file:URL) {
+        let path=file.path
+        if motion != nil || tokenChanged != nil {
+            if readers.count>=128,readers[path]==nil,let old=readers.keys.first {
+                if tokenEnabled,let report=readers[old]?.endTokenTracking(at:Date().timeIntervalSince1970) {tokenBook.accept(report)}
+                probes.removeAll{$0.path==old}
+                readers[old]=nil;if tokenEnabled {tokenBook.noteGap()}
+            }
+            let signals=readers[path,default:MotionReader()].read(file,root:folder,since:max(start,Date().timeIntervalSince1970-30),tokenSince:tokenSince,collectTokens:tokenEnabled,time:timeOf)
+            if tokenEnabled {followAppends(path)}
+            // Preserve old animation recency separately; all accepted token
+            // batches are since opt-in, not delayed task history replays.
+            for signal in signals {motion?(signal)}
+            if let updates=readers[path]?.drainTokenReports(),!updates.isEmpty {
+                for update in updates {tokenBook.accept(update)}
+                tokenChanged?(tokenSnapshot())
+            }
+        }
+        guard let sample=readCompletion(file,root:folder,since:max(start,Date().timeIntervalSince1970-30)),!seen.contains(sample.id) else{return}
+        seen.append(sample.id)
+        if seen.count>100 {seen.removeFirst()}
+        completed?(sample)
+    }
     func stop(){
-        generation+=1
-        for work in pending.values {work.cancel()}; pending.removeAll();readers.removeAll();seen.removeAll()
+        generation+=1;tokenEnabled=false;stopPolling()
+        for work in pending.values {work.cancel()}; pending.removeAll();readers.removeAll();seen.removeAll();tokenBook.clear();tokenChanged=nil
         if let s=stream {FSEventStreamStop(s);FSEventStreamInvalidate(s);FSEventStreamRelease(s)}
         stream=nil
     }
@@ -332,6 +395,27 @@ struct Placement:Equatable {
         if (display ?? visible).insetBy(dx:7,dy:7).contains(preferred.frame),
            clearOfNativeMessage(preferred.frame,center:center) {return preferred}
         return detachedAvoiding(center,visible:visible)
+    }
+    /// Independent pet has no native quick-chat message region. Prefer a
+    /// centered card above the actual sprite; fall back only for real geometry.
+    static func independent(pet:NSRect,visible:NSRect,auxiliary:[NSRect])->Placement? {
+        let safe=visible.insetBy(dx:7,dy:7),gap:CGFloat=4
+        guard !pet.isEmpty,!safe.isEmpty,safe.width>=width,safe.height>=sideHeight else{return nil}
+        let center=NSPoint(x:pet.midX,y:pet.midY)
+        let x=min(max((center.x-width/2).rounded(),safe.minX),safe.maxX-width)
+        let pointer=min(width-25,max(25,center.x-x))
+        let above=Placement(frame:NSRect(x:x,y:pet.maxY+gap,width:width,height:height),below:false,pointer:pointer)
+        let below=Placement(frame:NSRect(x:x,y:pet.minY-gap-height,width:width,height:height),below:true,pointer:pointer)
+        let w=width+tip,h=sideHeight
+        let y=min(max((center.y-h/2).rounded(),safe.minY),safe.maxY-h)
+        let sidePointer=min(h-25,max(25,y+h-center.y))
+        let left=Placement(frame:NSRect(x:pet.minX-gap-w,y:y,width:w,height:h),below:false,pointer:sidePointer,side:-1)
+        let right=Placement(frame:NSRect(x:pet.maxX+gap,y:y,width:w,height:h),below:false,pointer:sidePointer,side:1)
+        let sides=center.x>=safe.midX ? [left,right]:[right,left]
+        return ([above]+sides+[below]).first { candidate in
+            safe.contains(candidate.frame) && !candidate.frame.intersects(pet) &&
+                AuxiliaryCardClearance.allows(candidate.frame,frames:auxiliary)
+        }
     }
     static func layout(center:NSPoint?,visible:NSRect)->Placement {
         let safe=visible.insetBy(dx:7,dy:7)
@@ -473,6 +557,12 @@ final class Card:NSView {
     var updateTitle:(()->String?)?
     var aboutPrompt:(()->Void)?
     var runModeChanged:((RunMode)->Void)?
+    var statusIconChanged:(()->Void)?
+    var tokenProvider:(()->TokenBatchSnapshot?)?
+    var metricDisplayChanged:(()->Void)?
+    var showTokenChart:(()->Void)?
+    var statisticsChanged:((StatisticsFeature)->Void)?
+    private var tokenSnapshot:TokenBatchSnapshot?
     var privacyChanged:((PrivacyFeature,Bool)->Void)?
     var screenRecovery:(()->Void)?
     private var screenPermissionPending:Bool {
@@ -569,6 +659,37 @@ final class Card:NSView {
             item.isEnabled=runModeChanged != nil
         }
         menu.addItem(withTitle:running.title,action:nil,keyEquivalent:"").submenu=running
+        if RunMode.read(preferences) == .independent {
+            let icon=menu.addItem(withTitle:"显示菜单栏图标",action:#selector(toggleStatusIcon),keyEquivalent:"")
+            icon.target=self;icon.state=StatusIconPreference.hidden(preferences) ? .off:.on
+            icon.isEnabled=statusIconChanged != nil
+        }
+        let metricsMenu=NSMenu(title:"用量卡显示");metricsMenu.autoenablesItems=false
+        for metric in TaskMetric.allCases {
+            let item=metricsMenu.addItem(withTitle:metric.label,action:#selector(toggleTaskMetric(_:)),keyEquivalent:"")
+            item.target=self;item.representedObject=metric.rawValue;item.state=metric.enabled(preferences) ? .on:.off
+            item.isEnabled=metricDisplayChanged != nil
+        }
+        menu.addItem(withTitle:metricsMenu.title,action:nil,keyEquivalent:"").submenu=metricsMenu
+        let statsMenu=NSMenu(title:"统计与套餐");statsMenu.autoenablesItems=false
+        let options=StatisticsOptions.read(preferences)
+        for feature in StatisticsFeature.allCases where feature != .taskUsage {
+            let item=statsMenu.addItem(withTitle:feature.label,action:#selector(toggleStatistic(_:)),keyEquivalent:"")
+            item.target=self;item.representedObject=feature.rawValue;item.state=options[feature] ? .on:.off
+            item.isEnabled=statisticsChanged != nil
+        }
+        statsMenu.addItem(.separator())
+        let stats=statsMenu.addItem(withTitle:"查看统计与套餐…",action:#selector(openTokenChart),keyEquivalent:"")
+        stats.target=self;stats.isEnabled=showTokenChart != nil
+        if options.taskUsage,!TaskMetric.selected(preferences).isEmpty,let metrics=tokenProvider?(),!metrics.details.isEmpty {
+            let detail=NSMenu(title:"本次任务明细");detail.autoenablesItems=false
+            for task in metrics.details {
+                let item=detail.addItem(withTitle:task.text(TaskMetric.selected(preferences)),action:nil,keyEquivalent:"");item.isEnabled=false
+            }
+            let note=detail.addItem(withTitle:"缓存与推理不重复计 · 非套餐扣减",action:nil,keyEquivalent:"");note.isEnabled=false
+            metricsMenu.addItem(withTitle:detail.title,action:nil,keyEquivalent:"").submenu=detail
+        }
+        menu.addItem(withTitle:statsMenu.title,action:nil,keyEquivalent:"").submenu=statsMenu
         let updates=NSMenu(title:"软件更新");updates.autoenablesItems=false
         let title=updateTitle?().map{"检查更新（"+$0+"）"} ?? "检查更新…"
         let check=updates.addItem(withTitle:title,action:#selector(checkUpdate),keyEquivalent:"")
@@ -581,6 +702,16 @@ final class Card:NSView {
         let about=menu.addItem(withTitle:"关于 RemiMate",action:#selector(showAbout),keyEquivalent:"")
         about.target=self
         return menu
+    }
+    @objc private func toggleStatusIcon(){statusIconChanged?()}
+    @objc private func openTokenChart(){showTokenChart?()}
+    @objc private func toggleTaskMetric(_ sender:NSMenuItem){
+        guard let raw=sender.representedObject as? String,let metric=TaskMetric(rawValue:raw) else{return}
+        TaskMetric.toggle(metric,preferences);metricDisplayChanged?();updateTime()
+    }
+    @objc private func toggleStatistic(_ sender:NSMenuItem){
+        guard let raw=sender.representedObject as? String,let feature=StatisticsFeature(rawValue:raw) else{return}
+        statisticsChanged?(feature)
     }
     @objc private func selectRunMode(_ sender:NSMenuItem){
         guard let raw=sender.representedObject as? String,let mode=RunMode(rawValue:raw) else{return}
@@ -695,6 +826,7 @@ final class Card:NSView {
     func updateTime(){
         let now=Date().timeIntervalSince1970
         let snapshot=sample
+        tokenSnapshot=TaskMetric.selected(preferences).isEmpty ? nil:tokenProvider?()
         var summary=[usageTitle(snapshot?.quota?.plan_type)]
         if let snapshot=snapshot {
             let formatter=DateFormatter();formatter.dateFormat="HH:mm"
@@ -707,9 +839,10 @@ final class Card:NSView {
                 summary.append("\(q.label)已重置，\(q.balanceLabel(at:now,delayed:delayed))，\(delayed ? "稍后自动重试":"正在同步")")
             }
         }
+        if let token=tokenSnapshot {summary.append(token.explanation(TaskMetric.selected(preferences)))}
         if screenPermissionPending {summary.append("消息避让待录屏授权，暂时侧边显示；右键数据与隐私重新授权")}
         let baseHelp="本地历史记录不确认当前账号；联网额度显示最近一次成功查询结果。右键选择额度来源、点击卡片触发方式与隐私权限。"
-        let help=baseHelp+(screenPermissionPending ? "\n消息避让待录屏授权，暂时侧边显示。右键「数据与隐私 → 消息避让」重新授权。":"")
+        let help=baseHelp+(screenPermissionPending ? "\n消息避让待录屏授权，暂时侧边显示。右键「数据与隐私 → 消息避让」重新授权。":"")+(tokenSnapshot.map{"\n"+$0.explanation(TaskMetric.selected(preferences))} ?? "")
         if toolTip != help {toolTip=help}
         let label=summary.joined(separator:"，")
         if label != accessibilityLabel() {
@@ -720,7 +853,7 @@ final class Card:NSView {
     override func draw(_ dirtyRect:NSRect){
         guard let p=placement else{return}
         NSColor.clear.setFill();bounds.fill(using:.copy)
-        BubblePainter.draw(sample,style,below:p.below,pointer:p.pointer,side:p.side,compact:p.frame.height==compactHeight,delayed:delayed,screenPermissionPending:screenPermissionPending)
+        BubblePainter.draw(sample,style,below:p.below,pointer:p.pointer,side:p.side,compact:p.frame.height==compactHeight,delayed:delayed,token:tokenSnapshot,metrics:TaskMetric.selected(preferences),screenPermissionPending:screenPermissionPending)
     }
 }
 
@@ -837,6 +970,15 @@ let arguments=CommandLine.arguments
     var snapshot:Sample?
     private var quotaTimer:Timer?
     private var updates:UpdateController?
+    private var access:StatisticsAccess {
+        StatisticsAccess(options:statsOptions,sessions:PrivacyFeature.sessions.allowed(.standard),online:PrivacyFeature.online.allowed(.standard),hostVerified:hostState == .verified)
+    }
+    private lazy var statistics=TokenChartController()
+    private lazy var plusStore=PlusExhaustionStore()
+    private var plusAccount=PlusAccountObservation()
+    private lazy var renewalStore=SubscriptionDateStore()
+    private var resetCredits=ResetCreditObservation()
+    private var statsOptions:StatisticsOptions {StatisticsOptions.read(.standard)}
     private let desktopHost=CodexDesktopHost()
     private var hostLifecycle=HostLifecycle()
     private var hostState:DesktopHostObservation = .absent
@@ -928,22 +1070,39 @@ let arguments=CommandLine.arguments
             RunLoop.main.add(timer,forMode:.common)
         case .query:
             let generation=quotaGeneration
+            let observePlus=access.allows(.plusExhaustion), readCredits=access.allows(.resetCredits)
+            let plusSalt=observePlus && !previewTest ? PlusAccountIdentity.salt(.standard):nil
+            plusAccount.clear()
             let cancellation=QuotaCancellation();quotaCancellation=cancellation
-            let done:(Limits?)->Void={ [weak self] limits in
+            resetCredits.clear()
+            if !previewTest {statistics.refreshLiveDetails()}
+            let done:(CodexQuota.LiveReading?)->Void={ [weak self] reading in
                 guard let self=self,self.quotaGeneration==generation,self.syncAllowed else{return}
                 self.quotaCancellation=nil
                 let finished=Date().timeIntervalSince1970
                 // Never let an older in-flight reply undo a newer task snapshot.
-                if let limits=limits {
+                if let reading=reading {
+                    let limits=reading.limits
                     self.accept(Sample(stamp:finished,quota:limits,id:"",finished:0,live:true))
-                }
-                let fresh=limits != nil && self.snapshot?.quota?.needsUpdate(at:finished)==false
+                    if !self.previewTest {
+                        if observePlus && self.access.allows(.plusExhaustion) {
+                            self.plusAccount.accept(plan:limits.plan_type,accountKey:reading.plusAccountKey,at:finished)
+                            _=self.plusStore.observe(plan:limits.plan_type,windowMinutes:reading.primaryWindowMinutes,
+                                usedPercent:limits.primary?.used_percent,resetAt:limits.primary?.resets_at,
+                                now:finished,live:true,authorized:PrivacyFeature.online.allowed(.standard),accountKey:reading.plusAccountKey)
+                        }
+                        if readCredits && self.access.allows(.resetCredits) {self.resetCredits.accept(reading.resetCredits,at:finished)}
+                        else{self.resetCredits.clear()}
+                    }
+                } else {self.resetCredits.clear()}
+                if !self.previewTest {self.statistics.refreshLiveDetails()}
+                let fresh=reading != nil && self.snapshot?.quota?.needsUpdate(at:finished)==false
                 self.schedule.finish(success:fresh,at:finished)
                 self.scheduleQuota()
             }
-            if let mock=testFetch {mock(done);return}
+            if let mock=testFetch {mock {value in done(value.map{CodexQuota.LiveReading(limits:$0,primaryWindowMinutes:nil,resetCredits:nil)})};return}
             DispatchQueue.global(qos:.utility).async{
-                let value=CodexQuota.read(cancellation:cancellation)
+                let value=CodexQuota.read(cancellation:cancellation,plusAccountSalt:plusSalt)
                 DispatchQueue.main.async{done(value)}
             }
         }
@@ -952,6 +1111,9 @@ let arguments=CommandLine.arguments
     private var anchor=PetAnchor()
     private let probe=HeadProbe()
     private var headObservation=HeadMessageObservation()
+    private var headLayout=VisibleHeadPlacement()
+    private var placementReason="initial"
+    private let placementLog=Logger(subsystem:"local.remielle.usage",category:"card-placement")
     private var previewHeadAvoidance:Bool?
     private var showTimeout:Timer?
     private var nextAttempt=0.0
@@ -967,7 +1129,7 @@ let arguments=CommandLine.arguments
         UserDefaults.standard.set(status,forKey:"headAreaStatus")
         if (old=="permissionNeeded") != (status=="permissionNeeded") {
             (panel?.contentView as? Card)?.updateTime()
-            if statusItem != nil {refreshStatusMenu()}
+            if statusItem != nil || standalone != nil {refreshStatusMenu()}
         }
     }
     private func checkPermission(request:Bool=false){
@@ -993,6 +1155,8 @@ let arguments=CommandLine.arguments
         }
     }
     private func cancelQuota(){
+        resetCredits.clear();plusAccount.clear()
+        if !previewTest {statistics.refreshLiveDetails()}
         quotaGeneration+=1;quotaCancellation?.cancel();quotaCancellation=nil
         quotaTimer?.invalidate();quotaTimer=nil;schedule=QuotaSchedule()
     }
@@ -1010,30 +1174,59 @@ let arguments=CommandLine.arguments
             else {if let monitor=mouseMonitor {NSEvent.removeMonitor(monitor)};mouseMonitor=nil;click=PetClick();motion?.drag(false)}
         case .screen:
             if enabled {checkPermission(request:true)}
-            else {probe.stop();headObservation.reset();nextAttempt=0;recordStatus("disabled")}
+            else {probe.stop();headObservation.reset();headLayout.reset();nextAttempt=0;recordStatus("disabled")}
         }
+        if feature == .sessions || feature == .online {statistics.authorizationChanged()}
+        if feature == .mouse || feature == .screen {refreshStatusMenu()}
         (panel?.contentView as? Card)?.replaceQuota(snapshot,delayed:false)
     }
     private var headAvoidanceEnabled:Bool {previewTest ? previewHeadAvoidance==true : PrivacyFeature.screen.allowed(.standard)}
     private var headCapturePermitted:Bool {previewTest ? previewHeadAvoidance==true : (headAvoidanceEnabled && CGPreflightScreenCaptureAccess())}
     private func needsSafeHeadPlacement()->Bool {
-        anchor.motionCenter != nil && headObservation.needsSafeSide(enabled:headAvoidanceEnabled,permitted:headCapturePermitted,
-            target:anchor.headTarget,now:ProcessInfo.processInfo.systemUptime)
+        let target=anchor.motionCenter != nil ? anchor.headTarget:nil
+        let decision=headLayout.resolve(enabled:headAvoidanceEnabled,permitted:headCapturePermitted,target:target,
+            evidence:headObservation.evidence(target:target,now:ProcessInfo.processInfo.systemUptime),
+            alreadyVisible:panel?.isVisible==true)
+        placementReason=decision.reason.rawValue
+        return decision.safeSide
     }
     private func bubblePlacement()->Placement? {
-        if !previewTest && hostState != .verified {anchor=PetAnchor();return nil}
+        if !previewTest && hostState != .verified {anchor=PetAnchor();headLayout.reset();placementReason="hostUnavailable";return nil}
         let normal=anchor.placement(owners:previewTest ? nil:Array(desktopHost.verifiedPIDs))
         // Discover the current anchor before trusting any negative observation;
         // never let a clear frame from a previous process or window move us up.
         return needsSafeHeadPlacement() ? anchor.safePlacement():normal
     }
     private func cardPlacement()->Placement? {
-        if let pet=standalone,let screen=pet.screen ?? NSScreen.main {
-            return Placement.nextTo(NSPoint(x:pet.frame.midX,y:pet.frame.midY),visible:screen.visibleFrame)
+        // Auxiliary panels are separate from native Codex pixel evidence.
+        // Ignore them unless a visible panel actually intersects this card.
+        // Native alerts, settings and ordinary utilities are our own windows,
+        // not Codex's message pixels. Consider only real on-space visible
+        // content; ignore our transparent overlays, card and pet themselves.
+        let modal=NSApp.modalWindow
+        let auxiliary=AuxiliaryCardClearance.visibleFrames(NSApp.windows.map { window in
+            AuxiliaryWindowGeometry(frame:window.frame,visible:window.isVisible && window.alphaValue>0 &&
+                (window===modal || window.occlusionState.contains(.visible)),minimized:window.isMiniaturized,
+                activeSpace:window.isOnActiveSpace,helperSurface:window===panel || window===standalone ||
+                (!window.styleMask.contains(.titled) && window !== modal))
+        })
+        func clear(_ placement:Placement?)->Placement? {
+            guard let placement,AuxiliaryCardClearance.allows(placement.frame,frames:auxiliary) else{return nil}
+            return placement
         }
-        if let placement=bubblePlacement(){return placement}
+        if let pet=standalone,let screen=pet.screen ?? NSScreen.main {
+            headLayout.reset();placementReason="standaloneGeometry"
+            return Placement.independent(pet:pet.frame,visible:screen.visibleFrame,auxiliary:auxiliary)
+        }
+        if let placement=bubblePlacement(){
+            if let accepted=clear(placement){return accepted}
+            // A real overlap may use the same conservative side fallback.
+            // If no clear slot exists, hide the transient card, not a utility.
+            placementReason="auxiliaryOverlap"
+            return clear(anchor.safePlacement())
+        }
         if needsSafeHeadPlacement(){return nil}
-        return NSScreen.main.map{Placement.layout(center:nil,visible:$0.visibleFrame)}
+        return clear(NSScreen.main.map{Placement.layout(center:nil,visible:$0.visibleFrame)})
     }
     private var follow:Timer?
     private var countdownTimer:Timer?
@@ -1051,6 +1244,8 @@ let arguments=CommandLine.arguments
         guard observer==nil,PrivacyFeature.sessions.allowed(.standard),!previewTest else{return}
         let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions",isDirectory:true)
         observer=Observer(root)
+        observer?.tokenChanged={ [weak self] _ in (self?.panel?.contentView as? Card)?.updateTime() }
+        observer?.setTokenEnabled(access.allows(.taskUsage) && !TaskMetric.selected(.standard).isEmpty)
         observer?.motion={ [weak self] event in
             guard let self=self,self.hostState == .verified else{return}
             self.motion?.receive(event)
@@ -1189,6 +1384,7 @@ let arguments=CommandLine.arguments
         hostTimer?.invalidate();hostTimer=nil
         standalone?.close();standalone=nil
         if let item=statusItem {NSStatusBar.system.removeStatusItem(item);statusItem=nil}
+        if !previewTest {statistics.closeAndClear()}
         cancelQuota();observer?.stop()
         probe.stop()
         if let monitor=mouseMonitor {NSEvent.removeMonitor(monitor)}
@@ -1199,7 +1395,7 @@ let arguments=CommandLine.arguments
     }
     private func hostTick(simulated:DesktopHostObservation?=nil){
         guard !sleeping,!previewTest || (demoBundle && simulated != nil) else{return}
-        let before=hostState
+        let before=hostState,beforeRecovery=statusIconRecoveryAvailable
         hostState=simulated ?? desktopHost.observe()
         if hostLifecycle.shouldExit(mode:runMode,host:hostState,now:ProcessInfo.processInfo.systemUptime) {
             app.terminate(nil);return
@@ -1216,7 +1412,12 @@ let arguments=CommandLine.arguments
             motion?.allowedOwners=[];motion?.stop()
             if let monitor=mouseMonitor {NSEvent.removeMonitor(monitor);mouseMonitor=nil}
         }
-        if before != hostState {refreshStatusMenu()}
+        if before != hostState {observer?.setTokenEnabled(access.allows(.taskUsage) && !TaskMetric.selected(.standard).isEmpty)}
+        let shouldShow=runMode.needsStatusFallback(host:hostState,hidden:StatusIconPreference.hidden(.standard),
+                                                  recoveryAvailable:statusIconRecoveryAvailable)
+        if before != hostState || beforeRecovery != statusIconRecoveryAvailable || shouldShow != (statusItem != nil) {
+            refreshStatusMenu()
+        }
     }
     private func changeRunMode(_ mode:RunMode){
         guard mode != runMode else{return}
@@ -1242,18 +1443,38 @@ let arguments=CommandLine.arguments
         if mode == .followCodex && observed == .absent {app.terminate(nil);return}
         hostTick();refreshStatusMenu()
     }
+    private var statusIconRecoveryAvailable:Bool {
+        if standalone?.isVisible == true {return true}
+        guard hostState == .verified,mouseMonitor != nil,PrivacyFeature.mouse.allowed(.standard),
+              CardPresentationSettings.read(.standard).click else{return false}
+        // A running host alone does not prove that its native pet is reachable.
+        let windows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+        return windows.contains{isPetPanel($0,owners:Array(desktopHost.verifiedPIDs))}
+    }
     private func refreshStatusMenu(){
-        let show=runMode.needsStatusFallback(host:hostState)
+        // The pet must retain its context menu even while the status item is
+        // hidden. If neither pet is reliably accessible, keep a recovery item.
+        standalone?.contentView?.menu=makeStatusMenu(mode:runMode,host:hostState)
+        let show=runMode.needsStatusFallback(host:hostState,hidden:StatusIconPreference.hidden(.standard),
+                                           recoveryAvailable:statusIconRecoveryAvailable)
         if !show {
             if let item=statusItem {NSStatusBar.system.removeStatusItem(item);statusItem=nil}
             return
         }
         if statusItem==nil {
-            let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
-            item.button?.title="RemiMate";statusItem=item
+            let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+            if let button=item.button {
+                let logo=StatusMenuArtwork.template(BubblePainter.lumen)
+                button.title="";button.image=logo;button.imagePosition = .imageOnly
+                button.toolTip="RemiMate";button.setAccessibilityLabel("RemiMate")
+            }
+            statusItem=item
         }
         statusItem?.menu=makeStatusMenu(mode:runMode,host:hostState)
-        standalone?.contentView?.menu=makeStatusMenu(mode:runMode,host:hostState)
+    }
+    @objc private func statusToggleIcon(){
+        guard runMode == .independent else{return}
+        StatusIconPreference.toggle(.standard);refreshStatusMenu()
     }
     private func makeStatusMenu(mode:RunMode,host:DesktopHostObservation)->NSMenu {
         let menu=NSMenu()
@@ -1262,14 +1483,35 @@ let arguments=CommandLine.arguments
         if PrivacyFeature.screen.allowed(.standard) && UserDefaults.standard.string(forKey:"headAreaStatus")=="permissionNeeded" {
             let retry=menu.addItem(withTitle:"消息避让（待系统授权）",action:#selector(statusRecoverScreen),keyEquivalent:"");retry.target=self
         }
+        let metricsMenu=NSMenu(title:"用量卡显示");metricsMenu.autoenablesItems=false
+        for metric in TaskMetric.allCases {
+            let item=metricsMenu.addItem(withTitle:metric.label,action:#selector(statusToggleMetric(_:)),keyEquivalent:"")
+            item.target=self;item.representedObject=metric.rawValue;item.state=metric.enabled(.standard) ? .on:.off
+        }
+        menu.addItem(withTitle:metricsMenu.title,action:nil,keyEquivalent:"").submenu=metricsMenu
+        let statsMenu=NSMenu(title:"统计与套餐");statsMenu.autoenablesItems=false
+        for feature in StatisticsFeature.allCases where feature != .taskUsage {
+            let item=statsMenu.addItem(withTitle:feature.label,action:#selector(statusToggleStatistic(_:)),keyEquivalent:"")
+            item.target=self;item.representedObject=feature.rawValue;item.state=statsOptions[feature] ? .on:.off
+        }
+        statsMenu.addItem(.separator())
+        let stats=statsMenu.addItem(withTitle:"查看统计与套餐…",action:#selector(statusTokenChart),keyEquivalent:"");stats.target=self
+        menu.addItem(withTitle:statsMenu.title,action:nil,keyEquivalent:"").submenu=statsMenu
         let modes=NSMenu(title:"运行方式");modes.autoenablesItems=false
         for choice in RunMode.allCases {
             let item=modes.addItem(withTitle:choice.label,action:#selector(statusSelectRunMode(_:)),keyEquivalent:"")
             item.target=self;item.representedObject=choice.rawValue;item.state=mode==choice ? .on:.off
         }
         menu.addItem(withTitle:modes.title,action:nil,keyEquivalent:"").submenu=modes
+        if mode == .independent {
+            let icon=menu.addItem(withTitle:"显示菜单栏图标",action:#selector(statusToggleIcon),keyEquivalent:"")
+            icon.target=self;icon.state=StatusIconPreference.hidden(.standard) ? .off:.on
+            // A hidden preference can always be cleared, but if no recovery
+            // route exists do not let the only point of access disappear.
+            icon.isEnabled=statusIconRecoveryAvailable || StatusIconPreference.hidden(.standard)
+        }
         if host != .verified {
-            let text=host == .unknown ? "Codex 身份无法核验 · 保留运行":"Codex 未运行 · 菜单栏独立使用"
+            let text=host == .unknown ? "Codex 身份无法核验 · 保留运行":"Codex 未运行 · 独立运行"
             let item=menu.addItem(withTitle:text,action:nil,keyEquivalent:"");item.isEnabled=false
         }
         menu.addItem(.separator())
@@ -1277,6 +1519,45 @@ let arguments=CommandLine.arguments
         return menu
     }
     @objc private func statusRecoverScreen(){recoverScreenPermission()}
+    @objc private func statusTokenChart(){showStatistics()}
+    @objc private func statusToggleMetric(_ sender:NSMenuItem){
+        guard let raw=sender.representedObject as? String,let metric=TaskMetric(rawValue:raw) else{return}
+        TaskMetric.toggle(metric,.standard);metricDisplayDidChange()
+    }
+    private func metricDisplayDidChange(){
+        observer?.setTokenEnabled(access.allows(.taskUsage) && !TaskMetric.selected(.standard).isEmpty)
+        (panel?.contentView as? Card)?.updateTime();refreshStatusMenu()
+    }
+    @objc private func statusToggleStatistic(_ sender:NSMenuItem){
+        guard let raw=sender.representedObject as? String,let feature=StatisticsFeature(rawValue:raw) else{return}
+        changeStatistic(feature)
+    }
+    private func changeStatistic(_ feature:StatisticsFeature){
+        let enabled = !statsOptions[feature]
+        UserDefaults.standard.set(enabled,forKey:feature.key)
+        if feature == .taskUsage {observer?.setTokenEnabled(access.allows(.taskUsage) && !TaskMetric.selected(.standard).isEmpty)}
+        if feature == .resetCredits && !enabled {resetCredits.clear()}
+        if feature == .plusExhaustion && !enabled {plusAccount.clear()}
+        // Changing an unrelated utility never closes statistics. An explicitly
+        // disabled statistics section still discards its displayed private data.
+        if [.dailyHistory,.plusExhaustion,.subscriptionDate,.resetCredits].contains(feature),statistics.isOpen {
+            if enabled {showStatistics()} else {statistics.closeAndClear()}
+        }
+        (panel?.contentView as? Card)?.updateTime();refreshStatusMenu()
+    }
+    private func showStatistics(){
+        guard installed,!previewTest,!demoBundle else{return}
+        let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions",isDirectory:true)
+        // Revalidate current account through the already authorized quota
+        // request when opening account-scoped exhaustion statistics.
+        if !statistics.isOpen && access.allows(.plusExhaustion) {scheduleQuota(manual:true)}
+        statistics.show(root:root,sessionsAuthorized:{PrivacyFeature.sessions.allowed(.standard)},plusStore:plusStore,
+            quotaAuthorized:{PrivacyFeature.online.allowed(.standard)},renewalStore:renewalStore,
+            plusAccount:{[weak self] in self?.plusAccount.current(now:Date().timeIntervalSince1970,authorized:self?.access.allows(.plusExhaustion)==true)},
+            resetCredits:{[weak self] in self?.resetCredits.current(now:Date().timeIntervalSince1970,authorized:PrivacyFeature.online.allowed(.standard))},
+            options:{StatisticsOptions.read(.standard)},
+            style:{PetProfile.read(.standard).theme(AppearanceMode.read(.standard),for:NSApplication.shared.effectiveAppearance)})
+    }
     @objc private func statusShowCard(){handleCardTrigger(.explicit)}
     @objc private func statusSelectRunMode(_ sender:NSMenuItem){
         guard let raw=sender.representedObject as? String,let selected=RunMode(rawValue:raw) else{return}
@@ -1286,7 +1567,7 @@ let arguments=CommandLine.arguments
     func hide(){
         probe.stop()
         showTimeout?.invalidate();showTimeout=nil
-        nextAttempt=0;headObservation.reset();menuOpen=false
+        nextAttempt=0;headObservation.reset();headLayout.reset();menuOpen=false
         expiry?.invalidate();expiry=nil
         follow?.invalidate();follow=nil
         countdownTimer?.invalidate();countdownTimer=nil
@@ -1319,9 +1600,17 @@ let arguments=CommandLine.arguments
         }
         card.privacyChanged={ [weak self] feature,enabled in self?.applyPrivacy(feature,enabled:enabled) }
         card.screenRecovery={ [weak self] in self?.recoverScreenPermission() }
-        card.presentationChanged={ [weak self] in self?.configurePresentation() }
+        card.presentationChanged={ [weak self] in self?.configurePresentation();self?.refreshStatusMenu() }
         if !previewTest {
             card.runModeChanged={ [weak self] mode in self?.changeRunMode(mode) }
+            card.statusIconChanged={ [weak self] in self?.statusToggleIcon() }
+            card.showTokenChart={ [weak self] in self?.showStatistics() }
+            card.statisticsChanged={ [weak self] feature in self?.changeStatistic(feature) }
+            card.metricDisplayChanged={ [weak self] in self?.metricDisplayDidChange() }
+            card.tokenProvider={ [weak self] in
+                guard self?.access.allows(.taskUsage)==true,!TaskMetric.selected(.standard).isEmpty else{return nil}
+                return self?.observer?.tokenSnapshot() ?? .empty
+            }
             card.updateTime()
         }
         if let updates=updates,!previewTest {
@@ -1349,11 +1638,17 @@ let arguments=CommandLine.arguments
             guard self.panel===window,!window.isVisible else{return}
             self.showTimeout?.invalidate();self.showTimeout=nil
             window.orderFrontRegardless();self.restartExpiry()
+            if self.installed && !self.previewTest {
+                self.placementLog.info("reveal side=\(placement.side,privacy:.public) reason=\(self.placementReason,privacy:.public)")
+            }
         }
         func apply(){
             guard self.panel===window,!self.menuOpen else{return}
             guard let next=self.cardPlacement() else{self.hide();return}
             guard next != placement else{return}
+            if self.installed && !self.previewTest && next.side != placement.side {
+                self.placementLog.info("transition side=\(placement.side,privacy:.public)->\(next.side,privacy:.public) reason=\(self.placementReason,privacy:.public)")
+            }
             placement=next
             window.setFrame(next.frame,display:false)
             card.frame=NSRect(origin:.zero,size:next.frame.size)
@@ -1384,10 +1679,12 @@ let arguments=CommandLine.arguments
                 revealWhenReady();return
             }
             if UserDefaults.standard.string(forKey:"headAreaStatus")=="permissionNeeded" {self.checkPermission()}
-            guard target.window != self.probe.target || target.owner != self.probe.targetOwner else{return}
+            let active=self.probe.target.flatMap { id in self.probe.targetOwner.map {NativeHeadTarget(window:id,owner:$0)} }
             let now=ProcessInfo.processInfo.systemUptime
-            guard now>=self.nextAttempt else{return}
-            self.headObservation.reset()
+            guard self.headObservation.shouldRefreshCapture(target:target,active:active,at:now,retryNotBefore:self.nextAttempt) else{return}
+            // Preserve only the still-fresh exact-target evidence through a
+            // renewal. A new source's idle is ignored until real valid alpha.
+            if active != target || self.headObservation.target != target {self.headObservation.reset()}
             self.nextAttempt=now+1.0
             self.probe.begin(id:target.window,host:host,owner:target.owner){[weak self,weak window] frame in
                 guard let self=self,let window=window,self.panel===window,self.headAvoidanceEnabled,self.anchor.headTarget==target else{return}
@@ -1395,7 +1692,12 @@ let arguments=CommandLine.arguments
                 let now=ProcessInfo.processInfo.systemUptime
                 if self.headCapturePermitted {
                     switch frame {
-                    case .sample(let occupied):self.headObservation.record(target:target,occupied:occupied,at:now)
+                    case .sample(let occupied):
+                        self.headObservation.record(target:target,occupied:occupied,at:now)
+                        // Once a capture has delivered real alpha, allow an
+                        // early same-target renewal near the freshness limit;
+                        // a startup or failed probe retains its longer retry.
+                        if occupied != nil {self.nextAttempt=min(self.nextAttempt,now+0.50)}
                     case .idle:self.headObservation.recordIdle(target:target,at:now)
                     }
                 } else {self.headObservation.reset()}
@@ -1404,13 +1706,17 @@ let arguments=CommandLine.arguments
                 revealWhenReady()
             }
         }
-        if anchor.windowID != nil {
+        if anchor.windowID != nil || standalone != nil {
             let timeout=Timer(timeInterval:0.82,repeats:false){_ in MainActor.assumeIsolated { revealWhenReady(timedOut:true) }}
             showTimeout=timeout
             RunLoop.main.add(timeout,forMode:.common)
+            RunLoop.main.add(timeout,forMode:.modalPanel)
+            RunLoop.main.add(timeout,forMode:.eventTracking)
             let tracking=Timer(timeInterval:0.12,repeats:true){_ in MainActor.assumeIsolated { observe() }}
             follow=tracking
             RunLoop.main.add(tracking,forMode:.common)
+            RunLoop.main.add(tracking,forMode:.modalPanel)
+            RunLoop.main.add(tracking,forMode:.eventTracking)
             observe()
         } else {reveal()}
     }
@@ -1516,10 +1822,30 @@ let arguments=CommandLine.arguments
         precondition(floating.frame.origin != originalPetOrigin && panel==nil)
         view.mouseDown(with:mouse(.leftMouseDown,50));view.mouseUp(with:mouse(.leftMouseUp,50))
         precondition(panel?.isVisible==true && !(panel!.frame.intersects(floating.frame)))
+        let independentScreen=floating.screen ?? NSScreen.main!
+        let expectedIndependent=Placement.independent(pet:floating.frame,visible:independentScreen.visibleFrame,auxiliary:[])
+        precondition(panel!.frame==expectedIndependent?.frame)
+        if independentScreen.visibleFrame.maxY-floating.frame.maxY>=height+11 {
+            precondition(panel!.frame.minY>=floating.frame.maxY,"independent card must appear above pet when space permits")
+        }
         hide();testFetch=nil;cancelQuota();presentation=CardPresentationPolicy()
         hostTick(simulated:.verified);precondition(!hasPet());hostTick(simulated:.unknown);precondition(!hasPet())
         hostState = .absent
         print("PASS independent fallback: verified, absent, drag, click, attached card, return and unknown")
+        TokenChartController.checkDemo(in:dir)
+        let utilitySuite="local.remimate.demo.statistics."+UUID().uuidString
+        let utilityPrefs=UserDefaults(suiteName:utilitySuite)!
+        defer {utilityPrefs.removePersistentDomain(forName:utilitySuite)}
+        let testStats=TokenChartController()
+        testStats.show(root:dir,sessionsAuthorized:{false},plusStore:PlusExhaustionStore(fileURL:dir.appendingPathComponent("test-utilities-plus.json")),
+            quotaAuthorized:{false},renewalStore:SubscriptionDateStore(defaults:utilityPrefs),resetCredits:{nil},
+            options:{StatisticsOptions(subscriptionDate:true)},style:{.blossom})
+        let statsWindow=testStats.demoWindow
+        precondition(statsWindow != nil && statsWindow?.hidesOnDeactivate==false)
+        hide()
+        precondition(testStats.demoWindow===statsWindow)
+        statsWindow?.performClose(nil)
+        precondition(testStats.demoWindow==nil)
         #endif
         for (values,tint) in [(0...19,QuotaTint.red),(20...39,.yellow),(40...100,.green)] {
             for value in values {precondition(QuotaTint.forRemaining(value)==tint)}
@@ -1668,12 +1994,7 @@ let arguments=CommandLine.arguments
         guard MotionPanel.checkContinuity(prefs) else {print("FAIL switching with hidden or unavailable artwork");exit(4)}
         var aboutShown=false
         test.aboutPrompt={aboutShown=true}
-        prefs.set(true,forKey:"stats.v1.dailyHistory")
-        prefs.set(true,forKey:"stats.v1.resetReminder")
-        prefs.set(true,forKey:"stats.v1.ipCheck")
         let simplified=test.appearanceMenu()
-        precondition(!simplified.items.contains{$0.title=="统计与提醒" || $0.title=="用量卡显示"})
-        prefs.removeObject(forKey:"stats.v1.dailyHistory");prefs.removeObject(forKey:"stats.v1.resetReminder");prefs.removeObject(forKey:"stats.v1.ipCheck")
         guard let aboutIndex=simplified.items.firstIndex(where:{$0.title=="关于 RemiMate"}) else{fatalError("Missing About")}
         simplified.performActionForItem(at:aboutIndex)
         precondition(aboutShown)
@@ -1700,6 +2021,13 @@ let arguments=CommandLine.arguments
         test.screenRecovery=nil
         prefs.removeObject(forKey:PrivacyFeature.screen.rawValue);prefs.removeObject(forKey:"headAreaStatus")
         print("PASS existing message avoidance item shows missing system permission without changing consent")
+        // A development installation may have used 1.5-only preferences.
+        // These never expose an entry or start a request in the 1.4 build.
+        for key in ["stats.v1.ipCheck","stats.v1.resetReminder"] {prefs.set(true,forKey:key)}
+        let statsMenu=test.appearanceMenu().items.first{$0.title=="统计与套餐"}!.submenu!
+        let expectedStats=StatisticsFeature.allCases.filter{$0 != .taskUsage}.map(\.label)
+        precondition(statsMenu.items.filter{!$0.isSeparatorItem}.map(\.title)==expectedStats+["查看统计与套餐…"])
+        for key in ["stats.v1.ipCheck","stats.v1.resetReminder"] {prefs.removeObject(forKey:key)}
         var runModeActions=[RunMode]()
         test.runModeChanged={mode in runModeActions.append(mode);prefs.set(mode.rawValue,forKey:RunMode.key)}
         let modes=test.appearanceMenu().items.first{$0.title=="运行方式"}!.submenu!
@@ -1718,13 +2046,13 @@ let arguments=CommandLine.arguments
         test.updateTitle={"发现 v1.4.0"}
         prefs.set(true,forKey:UpdateCheckPolicy.installKey)
         let updates=test.appearanceMenu().items.first{$0.title=="软件更新"}!.submenu!
-        precondition(updates.items[0].title.contains("发现 v1.4.0") && updates.items[1].state == .off && updates.items.count==2)
+        precondition(updates.items.count==2 && updates.items[0].title.contains("发现 v1.4.0") && updates.items[1].state == .off)
+        prefs.removeObject(forKey:UpdateCheckPolicy.installKey)
         updates.performActionForItem(at:0);updates.performActionForItem(at:1)
         precondition(updateActions==["check","toggle"] && test.appearanceMenu().items.first{$0.title=="软件更新"}!.submenu!.items[1].state == .on)
         precondition(!PrivacyFeature.sessions.allowed(prefs) && !PrivacyFeature.online.allowed(prefs))
         test.updateCheck=nil;test.updateToggle=nil;test.updateTitle=nil
         prefs.removeObject(forKey:UpdateCheckPolicy.enabledKey)
-        prefs.removeObject(forKey:UpdateCheckPolicy.installKey)
         print("PASS update menu explicit action, auto-check default off and isolated consent")
         print("PASS direct message avoidance, simplified permissions, no separate motion switch, appearance labels")
         // Use the isolated preferences from this fixture, never the real
@@ -1759,6 +2087,25 @@ let arguments=CommandLine.arguments
         CardPresentationSettings().save(prefs)
         precondition(CardPresentationSettings.read(prefs)==CardPresentationSettings())
         print("PASS independent card display menu toggles and interval selection")
+        // Four independent display controls are separate from all persistent
+        // history options. Use only the fixture's isolated UserDefaults.
+        var metricChanges=0
+        test.metricDisplayChanged={metricChanges+=1}
+        func metricMenu()->NSMenu {test.appearanceMenu().items.first{$0.title=="用量卡显示"}!.submenu!}
+        precondition(metricMenu().items.map(\.title)==TaskMetric.allCases.map(\.label))
+        precondition(metricMenu().items.allSatisfy{$0.state == .off})
+        for i in TaskMetric.allCases.indices {metricMenu().performActionForItem(at:i)}
+        precondition(TaskMetric.selected(prefs).count==4 && metricChanges==4)
+        precondition(!StatisticsOptions.read(prefs).dailyHistory && !PrivacyFeature.sessions.allowed(prefs))
+        let fixture=TokenBatchSnapshot(knownTotal:122000,partial:false,aggregateRate:42,ratePartial:false,phaseLabel:"计算中",details:[],conversationTotal:6580000,conversationPartial:false,elapsed:81)
+        test.tokenProvider={fixture};test.updateTime()
+        precondition(test.accessibilityLabel()?.contains("本次")==true && test.toolTip?.contains("累计")==true)
+        for i in TaskMetric.allCases.indices {metricMenu().performActionForItem(at:i)}
+        precondition(TaskMetric.selected(prefs).isEmpty && metricChanges==8 && !StatisticsOptions.read(prefs).taskUsage)
+        precondition(test.accessibilityLabel()?.contains("本次")==false)
+        test.metricDisplayChanged=nil;test.tokenProvider=nil
+        print("PASS isolated four display toggles, immediate clearing, separate menu and no privacy/history changes")
+
         // Real trigger routing, simulated quota response, no window and no CLI.
         var hiddenSettings=CardPresentationSettings();hiddenSettings.completion=false
         presentation.configure(hiddenSettings,at:now)
@@ -1807,6 +2154,27 @@ let arguments=CommandLine.arguments
             precondition(label.components(separatedBy:"后重置").count==3)
             precondition(card.style==(column==0 ? .blossom:.lunar))
             examples.addSubview(card)
+        }
+        // Native visual checks at original and narrow fallback sizes; no
+        // changing frame with values/combinations and no account data.
+        let allMetrics=Set(TaskMetric.allCases)
+        for metric in allMetrics {prefs.set(true,forKey:metric.key)}
+        for profile in [PetProfile.remielle,.a] {
+            prefs.set(profile.rawValue,forKey:PetProfile.key)
+            for (appearance,suffix) in [(light,"light"),(dark,"dark")] {
+                for compact in [false,true] {
+                    let size=NSSize(width:compact ? width+tip:width,height:compact ? compactHeight:height)
+                    let card=Card(frame:NSRect(origin:.zero,size:size));card.preferences=prefs;card.appearance=appearance
+                    card.tokenProvider={fixture}
+                    let placement=Placement(frame:NSRect(origin:.zero,size:size),below:false,pointer:nil,side:compact ? -1:0)
+                    card.configure(Sample(stamp:now,quota:known,id:"metric-demo",finished:now,live:true),placement:placement)
+                    precondition(card.frame.size==size && card.accessibilityLabel()?.contains("运行")==true)
+                    let bitmap=card.bitmapImageRepForCachingDisplay(in:card.bounds)!
+                    card.cacheDisplay(in:card.bounds,to:bitmap)
+                    let filename="card-metrics-\(profile.rawValue)-\(suffix)-\(compact ? "compact":"full").png"
+                    try! bitmap.representation(using:.png,properties:[:])!.write(to:dir.appendingPathComponent(filename))
+                }
+            }
         }
         prefs.removePersistentDomain(forName:name)
         print("PASS Plus and Pro titles, missing plan fallback, remaining labels only")

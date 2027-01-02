@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import Security
+import CryptoKit
 
 extension Limits {
     func nextBoundary(after now:Double)->Double? {
@@ -32,12 +33,29 @@ final class QuotaCancellation: @unchecked Sendable {
 // One bounded, read-only JSON-RPC request through the installed Codex CLI.
 // No shell, account file access, task creation, prompts or consumption of reset credits.
 enum CodexQuota {
+    struct LiveReading {
+        let limits:Limits
+        let primaryWindowMinutes:Int?
+        let resetCredits:Int?
+        var plusAccountKey:String?=nil
+    }
     private struct Reply:Decodable {
         let id:Int
         let result:Result
         struct Result:Decodable {
             let rateLimits:Bucket?
             let rateLimitsByLimitId:[String:Bucket]?
+            let accountId:String?
+            let rateLimitResetCredits:Credits?
+            struct Credits:Decodable {let availableCount:Int?}
+            enum CodingKeys:String,CodingKey {case rateLimits,rateLimitsByLimitId,accountId,rateLimitResetCredits}
+            init(from decoder:Decoder)throws {
+                let c=try decoder.container(keyedBy:CodingKeys.self)
+                rateLimits=try c.decodeIfPresent(Bucket.self,forKey:.rateLimits)
+                rateLimitsByLimitId=try c.decodeIfPresent([String:Bucket].self,forKey:.rateLimitsByLimitId)
+                accountId=try? c.decode(String.self,forKey:.accountId)
+                rateLimitResetCredits=try? c.decode(Credits.self,forKey:.rateLimitResetCredits)
+            }
         }
         struct Bucket:Decodable {
             let limitId,planType:String?
@@ -57,13 +75,23 @@ enum CodexQuota {
             }
         }
     }
-    static func parse(_ data:Data,now:Double)->Limits? {
+    static func parse(_ data:Data,now:Double)->Limits? {parseLive(data,now:now)?.limits}
+    static func parseLive(_ data:Data,now:Double,plusAccountSalt:Data?=nil)->LiveReading? {
         guard let reply=try? JSONDecoder().decode(Reply.self,from:data),reply.id==2,
               let b=reply.result.rateLimitsByLimitId?["codex"] ?? reply.result.rateLimits,
               b.limitId==nil || b.limitId=="codex" else{return nil}
         let a=b.primary?.model(minutes:300,now:now),w=b.secondary?.model(minutes:10080,now:now)
         guard a?.valid(at:now)==true || w?.valid(at:now)==true else{return nil}
-        return Limits(limit_id:"codex",plan_type:b.planType,primary:a,secondary:w)
+        let limits=Limits(limit_id:"codex",plan_type:b.planType,primary:a,secondary:w)
+        // Only the official availableCount is authoritative; credit detail
+        // arrays may be absent or capped. Never store/return the account ID.
+        let account=reply.result.accountId?.trimmingCharacters(in:.whitespacesAndNewlines)
+        let recognized=["free","go","plus","pro","team","business","enterprise","edu"].contains(b.planType?.lowercased() ?? "")
+        let identified=account.map{!$0.isEmpty && $0.utf8.count<=256}==true
+        let credits=reply.result.rateLimitResetCredits?.availableCount.flatMap{(0...1_000_000).contains($0) ? $0:nil}
+        return LiveReading(limits:limits,primaryWindowMinutes:b.primary?.windowDurationMins,
+                           resetCredits:identified && recognized ? credits:nil,
+                           plusAccountKey: b.planType?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()=="plus" ? PlusAccountIdentity.key(account:account,salt:plusAccountSalt):nil)
     }
     // Pin the signing team observed on the installed OpenAI-signed host and
     // embedded CLI, not a mutable Info.plist or arbitrary executable on PATH.
@@ -86,7 +114,7 @@ enum CodexQuota {
               signed(binary,identifier:"codex") else{return nil}
         return binary
     }
-    static func read(cancellation:QuotaCancellation=QuotaCancellation())->Limits? {
+    static func read(cancellation:QuotaCancellation=QuotaCancellation(),plusAccountSalt:Data?=nil)->LiveReading? {
         guard !cancellation.cancelled,let executable=trustedExecutable(),!cancellation.cancelled else{return nil}
         let process=Process(),input=Pipe(),output=Pipe()
         process.executableURL=executable
@@ -132,12 +160,51 @@ enum CodexQuota {
                         try send(#"{"method":"initialized"}"#)
                         try send(#"{"id":2,"method":"account/rateLimits/read","params":{}}"#)
                     } else if id==2 && initialized {
-                        return parse(line,now:Date().timeIntervalSince1970)
+                        return parseLive(line,now:Date().timeIntervalSince1970,plusAccountSalt:plusAccountSalt)
                     }
                 }
             }
         } catch {return nil}
         return nil
+    }
+}
+
+/// Derive a per-installation secret-keyed account pseudonym from the already
+/// authorized official response. Never return or persist the raw account ID.
+enum PlusAccountIdentity {
+    static func salt(_ preferences:UserDefaults)->Data? {
+        let name="stats.plus.identitySalt.v2"
+        if let stored=preferences.object(forKey:name) {
+            guard let data=stored as? Data,data.count==32 else{return nil}
+            return data
+        }
+        var bytes=[UInt8](repeating:0,count:32)
+        let result=bytes.withUnsafeMutableBytes {SecRandomCopyBytes(kSecRandomDefault,$0.count,$0.baseAddress!)}
+        guard result==errSecSuccess else{return nil}
+        let salt=Data(bytes);preferences.set(salt,forKey:name)
+        return salt
+    }
+    static func key(account:String?,salt:Data?)->String? {
+        guard let account=account?.trimmingCharacters(in:.whitespacesAndNewlines),!account.isEmpty,
+            account.utf8.count<=256,let salt,salt.count==32 else{return nil}
+        let code=HMAC<SHA256>.authenticationCode(for:Data(("RemiMate.plus.v2|"+account).utf8),using:SymmetricKey(data:salt))
+        return code.map{String(format:"%02x",$0)}.joined()
+    }
+}
+
+// Reset credits are transient current-query observations, never persisted.
+// A new request, failure, revoke or expiry makes the value unknown.
+struct ResetCreditObservation {
+    private var count:Int?
+    private var observedAt:Double?
+    mutating func clear(){count=nil;observedAt=nil}
+    mutating func accept(_ value:Int?,at now:Double){
+        guard let value=value,(0...1_000_000).contains(value),now.isFinite else{clear();return}
+        count=value;observedAt=now
+    }
+    func current(now:Double,authorized:Bool)->Int? {
+        guard authorized,let time=observedAt,now.isFinite,now>=time,now-time<=60 else{return nil}
+        return count
     }
 }
 

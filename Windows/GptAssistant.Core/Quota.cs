@@ -5,6 +5,7 @@ namespace GptAssistant.Core;
 
 public sealed record QuotaWindow(double UsedPercent,int WindowMinutes,DateTimeOffset? ResetsAt)
 {
+    public bool WindowDurationVerified { get; init; }
     public bool IsValid(DateTimeOffset now) => double.IsFinite(UsedPercent) && UsedPercent>=0 && UsedPercent<=100 && WindowMinutes>0 && (ResetsAt is null || ResetsAt>now);
     public bool IsEstimated(DateTimeOffset now) => double.IsFinite(UsedPercent) && UsedPercent>=0 && UsedPercent<=100 && ResetsAt is not null && ResetsAt<=now;
     public int? Remaining(DateTimeOffset now) => IsEstimated(now) ? 100 : IsValid(now) ? 100-(int)Math.Round(UsedPercent,MidpointRounding.AwayFromZero) : null;
@@ -34,6 +35,9 @@ public sealed record QuotaWindow(double UsedPercent,int WindowMinutes,DateTimeOf
 }
 public sealed record QuotaLimits(string? PlanType,QuotaWindow? Primary,QuotaWindow? Secondary)
 {
+    public int? ResetCredits {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? AccountFingerprint {get;init;}
     public string PlanLabel => string.IsNullOrWhiteSpace(PlanType)||string.Equals(PlanType,"unknown",StringComparison.OrdinalIgnoreCase) ? "套餐未知" : string.Equals(PlanType,"plus",StringComparison.OrdinalIgnoreCase) ? "Plus套餐":PlanType;
     public bool NeedsUpdate(DateTimeOffset now) => Primary?.IsValid(now)!=true || Secondary?.IsValid(now)!=true;
     public DateTimeOffset? NextBoundary(DateTimeOffset now) => new[]{Primary?.ResetsAt,Secondary?.ResetsAt}.Where(d=>d>now).Min();
@@ -75,7 +79,7 @@ internal static class QuotaJson
             try {deadline=DateTimeOffset.FromUnixTimeMilliseconds((long)(unix*1000));} catch(ArgumentOutOfRangeException){return null;}
             if(live&&value==0&&deadline<=now)deadline=null;
         }
-        return new(value,minutes,deadline);
+        return new(value,minutes,deadline){WindowDurationVerified=duration.ValueKind==JsonValueKind.Number};
     }
     internal static QuotaLimits? Bucket(JsonElement bucket,DateTimeOffset now,bool live)
     {
@@ -91,7 +95,7 @@ internal static class QuotaJson
 public static class QuotaRpc
 {
     public const int MaxReplyBytes=1024*1024;
-    public static QuotaLimits? Parse(string json,DateTimeOffset now)
+    public static QuotaLimits? Parse(string json,DateTimeOffset now,bool includeAccountFingerprint=false)
     {
         if(json.Length>MaxReplyBytes || System.Text.Encoding.UTF8.GetByteCount(json)>MaxReplyBytes)return null;
         try
@@ -104,7 +108,15 @@ public static class QuotaRpc
             var byId=QuotaJson.Get(result,"rateLimitsByLimitId");
             var bucket=QuotaJson.Get(byId,"codex");
             if(bucket.ValueKind==JsonValueKind.Undefined)bucket=QuotaJson.Get(result,"rateLimits");
-            return QuotaJson.Bucket(bucket,now,true);
+            var limits=QuotaJson.Bucket(bucket,now,true);
+            if(limits is null)return null;
+            var credits=QuotaJson.Get(QuotaJson.Get(result,"rateLimitResetCredits"),"availableCount");
+            var account=QuotaJson.Text(result,"accountId",256);
+            // The service total is authoritative; details can be null/capped.
+            // Require current account identity, never retain the identifier.
+            return limits with {AccountFingerprint=includeAccountFingerprint?PlusObservationAccess.Fingerprint(account):null,ResetCredits=!string.IsNullOrWhiteSpace(account)&&
+                !string.IsNullOrWhiteSpace(limits.PlanType)&&!string.Equals(limits.PlanType,"unknown",StringComparison.OrdinalIgnoreCase)&&
+                credits.ValueKind==JsonValueKind.Number&&credits.TryGetInt32(out int count)&&count>=0&&count<=1_000_000?count:null};
         }
         catch(JsonException){return null;}
     }

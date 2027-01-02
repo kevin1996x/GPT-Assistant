@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace GptAssistant.Core;
 
-public sealed record SessionUpdate(IReadOnlyList<MotionSignal> Signals,QuotaSnapshot? Quota,bool Completed)
+public sealed record SessionUpdate(IReadOnlyList<MotionSignal> Signals,QuotaSnapshot? Quota,bool Completed,IReadOnlyList<TokenTask>? TokenReports=null,TokenBatch? TokenBatch=null)
 {
     public static SessionUpdate Empty {get;}=new(Array.Empty<MotionSignal>(),null,false);
 }
@@ -18,7 +18,16 @@ public sealed class SessionParser
     private readonly HashSet<string> pending=new(StringComparer.Ordinal);
     private bool pendingOverflow;
     private const string ReplyMarker="<send_user_message_question_reply>";
-    public void Reset(){turn=null;pending.Clear();pendingOverflow=false;}
+    private TokenMeter meter;
+    private readonly TokenDisplayOptions? tokenDisplay;
+    private readonly bool measureTokens;
+    public SessionParser(bool measureTokens=true,TokenDisplayOptions? tokenDisplay=null){this.measureTokens=measureTokens;this.tokenDisplay=tokenDisplay;meter=new(tokenDisplay);}
+    internal bool HasActiveTokens=>measureTokens&&meter.Active;
+    public IReadOnlyList<TokenTask> RetireTokens(DateTimeOffset now)=>meter.Retire(now);
+    public void ClassifySource(JsonElement source)=>meter.ClassifySource(source,false);
+    public void ClassifyMetadata(JsonElement payload)=>meter.ClassifyMetadata(payload,false);
+    private void ResetMotion(){turn=null;pending.Clear();pendingOverflow=false;}
+    public void Reset(){ResetMotion();meter=new(tokenDisplay);}
 
     private MotionSignal? Ask(string id,string key)
     {
@@ -47,16 +56,18 @@ public sealed class SessionParser
 
     public SessionUpdate ParseLine(ReadOnlyMemory<byte> line,DateTimeOffset since,DateTimeOffset now)
     {
-        if(line.Length==0||line.Length>=MaxLineBytes)return SessionUpdate.Empty;
+        if(line.Length==0||line.Length>=MaxLineBytes)return SessionUpdate.Empty with {TokenReports=measureTokens?meter.Invalidate(now):null};
         try
         {
             using var doc=JsonDocument.Parse(line,new JsonDocumentOptions{MaxDepth=48});
             var root=doc.RootElement;
             var timestamp=Stamp(root);
-            if(timestamp is null||timestamp<since||timestamp>now+TimeSpan.FromSeconds(5))return SessionUpdate.Empty;
+            if(timestamp is null||timestamp>now+TimeSpan.FromSeconds(5))return SessionUpdate.Empty with {TokenReports=measureTokens?meter.Invalidate(now):null};
             var type=QuotaJson.Text(root,"type");
             var p=QuotaJson.Get(root,"payload");
             if(p.ValueKind!=JsonValueKind.Object)return SessionUpdate.Empty;
+            var reports=measureTokens?meter.Process(type,p,timestamp.Value,since):null;
+            if(timestamp<since)return SessionUpdate.Empty with {TokenReports=reports};
             var kind=QuotaJson.Text(p,"type");
             MotionSignal? signal=null;
             QuotaSnapshot? quota=null;
@@ -64,7 +75,7 @@ public sealed class SessionParser
             if(type=="event_msg")
             {
                 var id=Id(p,"turn_id");
-                if(id is not null&&!TopLevelTurn(p,id))return SessionUpdate.Empty;
+                if(id is not null&&!TopLevelTurn(p,id))return SessionUpdate.Empty with {TokenReports=reports};
                 if(!string.IsNullOrEmpty(id))
                 {
                     switch(kind)
@@ -72,7 +83,7 @@ public sealed class SessionParser
                         case "task_started":turn=id;pending.Clear();pendingOverflow=false;signal=new(MotionSignalKind.Start,id);break;
                         case "task_complete":
                         case "turn_aborted":
-                            if(turn==id)Reset();
+                            if(turn==id)ResetMotion();
                             completed=kind=="task_complete";
                             signal=new(completed?(IsActualError(p)?MotionSignalKind.Fail:MotionSignalKind.Complete):MotionSignalKind.Cancel,id);break;
                     }
@@ -111,9 +122,9 @@ public sealed class SessionParser
                     if(match is not null)signal=Resolve(current,match);
                 }
             }
-            return new(signal is null?Array.Empty<MotionSignal>():new[]{signal},quota,completed);
+            return new(signal is null?Array.Empty<MotionSignal>():new[]{signal},quota,completed,reports);
         }
-        catch(JsonException){return SessionUpdate.Empty;}
+        catch(JsonException){return SessionUpdate.Empty with {TokenReports=measureTokens?meter.Invalidate(now):null};}
     }
 
     /// <summary>Only records terminated by a newline are processed; caller handles partial prefix/suffix.</summary>
@@ -121,6 +132,7 @@ public sealed class SessionParser
     {
         if(batch.Length>MaxReadBytes)return SessionUpdate.Empty;
         var signals=new List<MotionSignal>();
+        var tokenReports=new List<TokenTask>();
         QuotaSnapshot? newest=null;
         bool completed=false;
         int pos=0;
@@ -132,8 +144,10 @@ public sealed class SessionParser
             if(update.Signals.Count>0&&signals.Count<4096)signals.AddRange(update.Signals);
             if(update.Quota is {} quota && (newest is null||quota.Timestamp>newest.Timestamp))newest=quota;
             completed|=update.Completed;
+            if(update.TokenReports is {} reports)tokenReports.AddRange(reports);
             pos+=offset+1;
         }
-        return new(signals,newest,completed);
+        if(measureTokens)tokenReports.AddRange(meter.RecoverActive(now));
+        return new(signals,newest,completed,tokenReports);
     }
 }

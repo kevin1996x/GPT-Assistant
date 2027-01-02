@@ -299,6 +299,7 @@ internal static class Native
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] internal static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] internal static extern bool EnableWindow(IntPtr window, bool enable);
+    [DllImport("user32.dll")] internal static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll", SetLastError = true)] internal static extern IntPtr SetWindowsHookEx(int id, HookProcedure callback, IntPtr module, uint threadId);
     [DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll")] internal static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wparam, IntPtr lparam);
@@ -395,30 +396,13 @@ internal sealed class CalibratedTarget : IDisposable
         try
         {
             if (!Native.GetClientRect(Window, out var client)) return true;
-            var probe=PlacementPolicy.HeadProbe(pet);
-            int w=probe.Width-1,h=probe.Height-1,y=probe.Bottom-1;
-            uint? first = null;
-            int variation = 0;
-            for (int row = 0; row < 3; row++)
-            for (int col = 0; col < 7; col++)
+            return PlacementPolicy.SampleHeadOccupied(pet,point=>
             {
-                var p = new Native.Point(probe.Left + (w * col / 6), y - h * row / 2);
-                if (Native.RootAt(p.Pixel) != Window || !Native.ScreenToClient(Window, ref p) || !client.Pixel.Contains(p.Pixel))
-                    return true;
-                uint value = Native.GetPixel(dc, p.X, p.Y);
-                if (value == uint.MaxValue) return true;
-                if (first is uint a)
-                {
-                    int distance = Math.Abs((int)(value & 255) - (int)(a & 255)) +
-                                   Math.Abs((int)((value >> 8) & 255) - (int)((a >> 8) & 255)) +
-                                   Math.Abs((int)((value >> 16) & 255) - (int)((a >> 16) & 255));
-                    if (distance > 35) variation++;
-                }
-                else first = value;
-            }
-            // A blank uniform dark/bright area may be vacant; all other cases
-            // conservatively favor side placement. This is not reliable OCR.
-            return variation > 1;
+                var p=new Native.Point(point.X,point.Y);
+                if(Native.RootAt(point)!=Window || !Native.ScreenToClient(Window,ref p) || !client.Pixel.Contains(p.Pixel))
+                    return null;
+                return Native.GetPixel(dc,p.X,p.Y);
+            });
         }
         finally { Native.ReleaseDC(Window, dc); }
     }

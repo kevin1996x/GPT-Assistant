@@ -50,6 +50,22 @@ internal static class Program
         Check(live.MayReplace(new(now.AddSeconds(4),Q(now,10,20))),"authenticated result overrides clock-skewed local cache");
         Check(!live.MayReplace(new(now.AddSeconds(1),Q(now,10,20),true)),"out-of-order response cannot replace");
         Check(live.SourceLabel.Contains("联网")&&new QuotaSnapshot(now,q).SourceLabel.Contains("未确认"),"source labels");
+        string Credits(string raw)=>"{\"id\":2,\"result\":{\"accountId\":\"synthetic\",\"rateLimitResetCredits\":"+raw+",\"rateLimits\":{\"limitId\":\"codex\",\"planType\":\"plus\",\"primary\":{\"usedPercent\":90,\"windowDurationMins\":300}}}}";
+        var scoped=QuotaRpc.Parse(Credits("{\"availableCount\":1}"),now,true);
+        checkScope();
+        void checkScope()
+        {
+            Check(scoped?.AccountFingerprint==PlusObservationAccess.Fingerprint("synthetic")&&
+                QuotaRpc.Parse(Credits("{\"availableCount\":1}"),now)?.AccountFingerprint is null,
+                "account marker only derived for authorized Plus feature");
+        }
+
+        Check(QuotaRpc.Parse(Credits("""{"availableCount":2,"credits":null}"""),now)?.ResetCredits==2,"reset credits total despite missing detail");
+        Check(QuotaRpc.Parse(Credits("""{"availableCount":2,"credits":[{}]}"""),now)?.ResetCredits==2,"capped reset credit details");
+        Check(QuotaRpc.Parse(Credits("""{"availableCount":0}"""),now)?.ResetCredits==0,"known zero reset credits");
+        Check(QuotaRpc.Parse(Credits("""{"credits":[]}"""),now)?.ResetCredits is null,"unknown reset credits");
+        Check(QuotaRpc.Parse(Credits("""{"availableCount":-1}"""),now)?.ResetCredits is null,"invalid reset credits");
+        Check(QuotaRpc.Parse(Credits("""{"availableCount":3}""").Replace("synthetic",""),now)?.ResetCredits is null,"unknown account hides reset credits");
         var schedule=new QuotaScheduler();
         var snapshot=new QuotaSnapshot(now,Q(now,3,5),true);
         Check(schedule.Decide(snapshot,now)==new QuotaDecision(QuotaAction.Wake,now.AddSeconds(3)),"earliest reset alarm");
@@ -479,7 +495,7 @@ internal static class Program
     {
         string directory=Path.Combine(Path.GetTempPath(),"gptassistant-core-fixture-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        try{RunModes();Updates(directory);PortableUpdates(directory);Quota();CardTriggers();Privacy();Parser();Motion(directory,args);Files(directory);Console.WriteLine($"PASS {assertions} assertions");return 0;}
+        try{PlacementRegressionFixtures.Run(Check);PlusExhaustionFixtures.Run(Check);SubscriptionDateFixtures.Run();TokenHistoryFixtures.Run(Check);TokenMeterTests.Run(Check);Quota();CardTriggers();RunModes();Updates(directory);PortableUpdates(directory);Privacy();Parser();Motion(directory,args);Files(directory);Console.WriteLine($"PASS {assertions} assertions");return 0;}
         finally{Directory.Delete(directory,recursive:true);}
     }
 }

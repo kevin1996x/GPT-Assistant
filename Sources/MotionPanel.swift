@@ -328,7 +328,8 @@ final class MotionPanel {
         image=Atlas(profile)?.cell(Pose(row:0,column:0)) ?? Atlas()?.cell(Pose(row:0,column:0))
     }
     static func make(_ profile:PetProfile,origin:NSPoint?,demo:Bool)->NSPanel? {
-        guard let display=NSScreen.main?.visibleFrame else{return nil}
+        guard let screen=NSScreen.main else{return nil}
+        let display=screen.visibleFrame
         let view=IndependentPet(frame:NSRect(origin:.zero,size:sprite.size))
         view.select(profile)
         guard view.image != nil else{return nil}
@@ -338,7 +339,7 @@ final class MotionPanel {
         panel.hasShadow=false;panel.hidesOnDeactivate=false;panel.level = .floating
         panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle]
         panel.contentView=view
-        let point=origin ?? NSPoint(x:display.maxX-sprite.width-16,y:display.minY+8)
+        let point=origin ?? NSPoint(x:display.maxX-sprite.width-16,y:screen.frame.minY+8)
         view.place(point)
         if demo {panel.alphaValue=0;panel.ignoresMouseEvents=true}
         panel.orderFrontRegardless()
@@ -347,9 +348,9 @@ final class MotionPanel {
     private func place(_ point:NSPoint) {
         let center=NSPoint(x:point.x+bounds.midX,y:point.y+bounds.midY)
         guard let screen=NSScreen.screens.first(where:{$0.frame.contains(center)}) ?? window?.screen ?? NSScreen.main else{return}
-        let rect=screen.visibleFrame
-        window?.setFrameOrigin(NSPoint(x:max(rect.minX,min(point.x,rect.maxX-bounds.width)),
-                                       y:max(rect.minY,min(point.y,rect.maxY-bounds.height))))
+        var probe=DockGeometryProbe()
+        window?.setFrameOrigin(IndependentDockPlacement.origin(desired:point,size:bounds.size,
+            screen:screen.frame,visible:screen.visibleFrame,dockAt:{probe.hit($0)}))
     }
     override func mouseDown(with event:NSEvent){
         guard let window else{return}

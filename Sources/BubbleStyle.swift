@@ -13,7 +13,9 @@ enum BubbleStyle: Int, CaseIterable {
     var ink:NSColor {shade(0x392643,0xF7F3FF,0x1C3652,0x36294E,0xFAF6FF)}
     var sub:NSColor {shade(0x715366,0xC1BFDE,0x465F78,0x67577E,0xD1C6E5)}
     var icon:NSColor {shade(0xCD6089,0xFAD897,0x4A87C7,0x7853B8,0xE6CEFF)}
-var track:NSColor {shade(0xEFDFE7,0x474965,0xCCDEEF,0xDED5EF,0x54486A)}
+    // Chart marks are visually distinct on both gradient stops without relying on color alone.
+    var chartFill:NSColor {shade(0xAE4975,0xFAD897,0x387BB8,0x7853B8,0xE6CEFF)}
+    var track:NSColor {shade(0xEFDFE7,0x474965,0xCCDEEF,0xDED5EF,0x54486A)}
     // Keep the light theme’s yellow label darker than the bar for legibility.
     func warningRamp(_ n:Int,accent:NSColor)->NSGradient? {
         guard self != .mist else{return nil}
@@ -116,7 +118,7 @@ enum BubblePainter {
         path.lineWidth=0.95;path.lineCapStyle = .round;path.lineJoinStyle = .round
         tint.setStroke();path.stroke()
     }
-    static func draw(_ sample:Sample?,_ style:BubbleStyle,below:Bool=false,pointer:CGFloat?=width/2,side:Int=0,compact:Bool=false,delayed:Bool=false,screenPermissionPending:Bool=false,
+    static func draw(_ sample:Sample?,_ style:BubbleStyle,below:Bool=false,pointer:CGFloat?=width/2,side:Int=0,compact:Bool=false,delayed:Bool=false,token:TokenBatchSnapshot?=nil,metrics:Set<TaskMetric>=[.speed],screenPermissionPending:Bool=false,
                      now:Double=Date().timeIntervalSince1970) {
         NSGraphicsContext.saveGraphicsState()
         defer {NSGraphicsContext.restoreGraphicsState()}
@@ -149,26 +151,82 @@ enum BubblePainter {
             p.line(to:.init(x:x+10,y:y-sign));p.line(to:.init(x:x-10,y:y-sign));p.close()
             (below ? style.high:style.low).setFill();p.fill()
         }
+        let visible=TaskMetric.allCases.filter{metrics.contains($0)}
+        let showMetrics=token != nil && !visible.isEmpty
+        let fullMetrics=showMetrics && !compact
         NSGraphicsContext.saveGraphicsState()
-        if compact {let t=NSAffineTransform();t.translateX(by:0,yBy:-5);t.concat()}
+        if compact || fullMetrics {let t=NSAffineTransform();t.translateX(by:0,yBy:-5);t.concat()}
         symbol(style)
         NSGraphicsContext.restoreGraphicsState()
         let right=width-13
-        let headerY:CGFloat=compact ? 12.5:17.2
-        text(usageTitle(sample?.quota?.plan_type),32,headerY,right-116,compact ? 12:14,.semibold,style.ink)
+        let headerY:CGFloat=(compact || fullMetrics) ? 12.5:17.2
+        func header(_ value:String,_ x:CGFloat,_ space:CGFloat,_ size:CGFloat,_ tint:NSColor,rightAligned:Bool=false){
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect:NSRect(x:x-0.5,y:headerY-10,width:space+1,height:20)).addClip()
+            text(value,x,headerY,space,size,.medium,tint,right:rightAligned)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        let headerSize:CGFloat=compact ? 11:fullMetrics ? 12:14
+        let metricsY:CGFloat=29
+        let primaryY:CGFloat=side==0 ? 47:46
+        #if REMIMATE_DEMO
+        if fullMetrics && demoBundle {
+            // Check actual AppKit typographic rectangles for mixed CJK and
+            // numeric text, not only nominal font sizes. The row positions are
+            // independent of the selected metrics, data, and palette.
+            func row(_ center:CGFloat,_ text:String,_ font:NSFont)->NSRect {
+                let h=(text as NSString).size(withAttributes:[.font:font]).height
+                return NSRect(x:0,y:center-h/2,width:width,height:h)
+            }
+            let heading=row(headerY,"Plus套餐",.systemFont(ofSize:headerSize,weight:.semibold))
+            let query=row(headerY+0.5,"查询 12:34",.systemFont(ofSize:10.5))
+            let detail=row(metricsY,"本次 1.2千万 运行 1分21秒",.systemFont(ofSize:10,weight:.medium))
+            let quota=row(primaryY-0.5,"剩余 100%",.systemFont(ofSize:12.8,weight:.semibold))
+            precondition(detail.minY-max(heading.maxY,query.maxY)>=2 && quota.minY-detail.maxY>=2,"full card metric typography row gap")
+        }
+        #endif
+        text(usageTitle(sample?.quota?.plan_type),32,headerY,showMetrics && compact ? 62:right-116,headerSize,.semibold,style.ink)
+        if let token,showMetrics {
+            // Card dimensions/placement stay fixed. Full card uses a separate
+            // compact metrics row; narrow fallback uses its first header row.
+            let x:CGFloat=compact ? 94:13
+            let y:CGFloat=compact ? headerY:metricsY
+            let slot=(right-x)/CGFloat(visible.count)
+            for (index,metric) in visible.enumerated() {
+                let value=token.metricText(metric,short:compact)
+                let origin=x+CGFloat(index)*slot
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(rect:NSRect(x:origin,y:y-6.5,width:slot-1,height:13)).addClip()
+                let available=slot-3
+                let minimumWidth=(value as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:9,weight:.medium)]).width
+                if metric == .speed,token.phaseLabel=="已完成",minimumWidth>available {
+                    // Keep the unit and partial marker visible in the four-column card.
+                    let fit=NSAffineTransform()
+                    fit.translateX(by:origin+1,yBy:0)
+                    fit.scaleX(by:available/minimumWidth,yBy:1)
+                    fit.concat()
+                    text(value,0,y,minimumWidth,9,.medium,style.ink)
+                } else {
+                    text(value,origin+1,y,available,compact ? 9:10,.medium,style.ink)
+                }
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
         guard let sample=sample else{
-            if screenPermissionPending {text("录屏待授权",right-92,headerY+0.5,92,10.5,.regular,style.sub,right:true)}
+            if screenPermissionPending && !(showMetrics && compact) {text("录屏待授权",right-92,headerY+0.5,92,10.5,.regular,style.sub,right:true)}
             text("暂无用量记录",13,compact ? 34:67,right-13,12.5,.medium,style.ink)
             text("右键气泡设置额度来源",13,compact ? 54:91,right-13,11,.regular,style.sub);return
         }
         let date=Date(timeIntervalSince1970:sample.stamp)
         let fmt=DateFormatter();fmt.dateFormat=sample.live ? "'查询' HH:mm":"'本地' HH:mm"
-        let timestamp=screenPermissionPending ? "录屏待授权":(sample.live ? fmt.string(from:date):"本地·账户未确认")
-        text(timestamp,right-92,headerY+0.5,92,10.5,.regular,style.sub,right:true)
+        if !(showMetrics && compact) {
+            let timestamp=screenPermissionPending ? "录屏待授权":(sample.live ? fmt.string(from:date):"本地·账户未确认")
+            text(timestamp,right-92,headerY+0.5,92,10.5,.regular,style.sub,right:true)
+        }
         for (i,q) in [sample.quota?.primary,sample.quota?.secondary].enumerated() {
             let barWidth=compact ? (width-44)/2:right-13
             let x:CGFloat=compact && i==1 ? right-barWidth:13
-            let y:CGFloat=compact ? 29:(side==0 ? 40+CGFloat(i)*55:37+CGFloat(i)*49)
+            let y:CGFloat=compact ? 29:(fullMetrics ? (i==0 ? primaryY:(side==0 ? 95:88)):(side==0 ? 40+CGFloat(i)*55:37+CGFloat(i)*49))
             let lineY=compact ? 51:y+(side==0 ? 28:25)
             text(q?.label ?? (i==0 ? "短期额度":"长期额度"),x,y,compact ? 36:46,compact ? 10.8:11.8,.semibold,style.ink)
             guard let q=q,let remaining=q.remaining(at:now) else{

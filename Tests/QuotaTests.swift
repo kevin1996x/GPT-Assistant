@@ -30,6 +30,29 @@ import Foundation
     let zero=CodexQuota.parse(Data(#"{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":1}}}}"#.utf8),now:now)!
     precondition(zero.primary!.valid(at:now) && zero.primary!.resets_at==nil)
     print("PASS independent 5h and weekly rollover, simultaneous reset, partial/expired replies, idle 100%, codex bucket")
+    func credits(_ value:Any?=nil,account:String?="fixture-account",plan:String="plus",details:Any?=nil)->CodexQuota.LiveReading? {
+        var result:[String:Any]=["rateLimits":["limitId":"codex","planType":plan,"primary":["usedPercent":99.5,"windowDurationMins":300,"resetsAt":now+100]]]
+        if let account=account {result["accountId"]=account}
+        if let value=value {result["rateLimitResetCredits"]=["availableCount":value,"credits":details ?? NSNull()]}
+        return CodexQuota.parseLive(try! JSONSerialization.data(withJSONObject:["id":2,"result":result]),now:now)
+    }
+    precondition(credits(2)?.resetCredits==2 && credits(2)?.primaryWindowMinutes==300)
+    precondition(credits(5,details:[["status":"fixture"]])?.resetCredits==5)
+    precondition(credits(0)?.resetCredits==0)
+    precondition(credits()?.resetCredits==nil && credits(-1)?.resetCredits==nil && credits(1_000_001)?.resetCredits==nil)
+    precondition(credits("2")?.resetCredits==nil && credits(2,account:nil)?.resetCredits==nil && credits(2,plan:"unknown")?.resetCredits==nil)
+    let salt=Data(repeating:7,count:32)
+    let keyA=PlusAccountIdentity.key(account:"fixture-a",salt:salt)
+    precondition(keyA?.utf8.count==64 && keyA != PlusAccountIdentity.key(account:"fixture-b",salt:salt))
+    precondition(keyA != PlusAccountIdentity.key(account:"fixture-a",salt:Data(repeating:8,count:32)))
+    precondition(PlusAccountIdentity.key(account:nil,salt:salt)==nil && PlusAccountIdentity.key(account:"fixture-a",salt:nil)==nil)
+    var creditState=ResetCreditObservation()
+    creditState.accept(2,at:now)
+    precondition(creditState.current(now:now+30,authorized:true)==2)
+    precondition(creditState.current(now:now+61,authorized:true)==nil && creditState.current(now:now+1,authorized:false)==nil)
+    precondition(creditState.current(now:now-1,authorized:true)==nil)
+    creditState.clear();precondition(creditState.current(now:now,authorized:true)==nil)
+    print("PASS reset credits authoritative count, nullable/capped details, zero/unknown/invalid, identity, expiry and revocation")
     var policy=QuotaSchedule()
     func decision(_ a:Double,_ b:Double,_ s:Double)->QuotaSchedule.Action {
         policy.decide(Sample(stamp:now,quota:quota(a,b),id:"",finished:0),at:now+s)

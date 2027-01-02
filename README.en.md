@@ -24,11 +24,18 @@ English · [简体中文](README.md)
 
 <sub>One short loop per character, with light and dark quota cards. Quotas and times are synthetic examples, not live account recordings. See <a href="NOTICE.md">attribution and asset-use restrictions</a>.</sub>
 
-## 1.3.0 release candidate (not released)
+## 1.4.0 · Statistics and plan enhancements
 
 **RemiMate is the new display name** (formerly GPT Assistant / RemielleUsage). macOS Finder, application lists and About use the localized name; Windows tray, dialogs and product metadata use it too. The GitHub repository, release asset filenames, installed executable paths, internal identifiers and settings locations remain unchanged for seamless 1.2 upgrades. Do not rename the installed bundle manually.
 
 The card menu supports manual or explicitly opted-in daily checks for official stable GitHub releases. The maintainer public verification key is pinned. On macOS, verify and download a new package, open the ZIP and double-click install.command; existing settings and a backup are retained. On Windows x64, verify and download the ZIP, exit the old app, manually extract and launch the new app; existing settings are retained. Neither platform installs automatically or bypasses system security prompts. The Windows release package does not include an independent installation worker. See [Update signing and installation](docs/UPDATE-SIGNING.md). Existing locally authorized custom Lumen artwork is preserved outside the public package.
+
+## Statistics and plan
+
+- Four independent card display choices: tok/s, current task tokens, conversation total and elapsed time. Concurrent tasks have individual and aggregate views; unknown data stays unknown, and cached/reasoning tokens are not counted twice. The live rate estimates the latest valid generation stage. After completion, the average divides observed output tokens (including reasoning) by the sum of verified generation-stage seconds; incomplete coverage is labeled partial.
+- With local-session permission, explore daily or weekly token totals for 7, 30 or 90 days using bars, lines or both. Partial log coverage is not treated as zero.
+- With online quota permission, Plus-only five-hour exhaustion counts cover today and the past 7/30/60/90 days, with an observed-day average. Each distinct quota window is counted once. The available reset count is display-only when returned by the official interface. Enter renewal/expiry dates manually.
+- All new options default off. Card metrics and history do not enable one another. IP checks, public reset announcements and service status are not included in 1.4.
 
 ## Run mode
 
@@ -59,8 +66,8 @@ The independent Windows pet does not require native pet loading. Optional native
 
 From [GitHub Releases](https://github.com/kevin1996x/GPT-Assistant/releases/latest):
 
-- `GPT-Assistant-1.3.0-macOS-arm64.zip`: Mac companion, four matching atlases and optional native-pet directories.
-- `GPT-Assistant-1.3.0-win-x64.zip`: Windows x64 companion (Intel / AMD).
+- `GPT-Assistant-1.4.0-macOS-arm64.zip`: Mac companion, four matching atlases and optional native-pet directories.
+- `GPT-Assistant-1.4.0-win-x64.zip`: Windows x64 companion (Intel / AMD).
 - `remielle-codex-v2.zip`, `xiaobai-a.zip`, `xiaobai-b.zip`, `xiaobai-c.zip`: native Codex v2 pet resources. See [pets](pets/).
 - `SHA256SUMS.txt`: verify each archive.
 

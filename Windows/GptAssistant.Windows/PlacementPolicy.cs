@@ -21,6 +21,33 @@ internal static class PlacementPolicy
         int cx=pet.Left+pet.Width/2,y=pet.Top-8;
         return new(cx-w/2,y-h,cx-w/2+w+1,y+1);
     }
+    // Probe selection is permission-gated independently of native window or focus changes.
+    internal static bool HeadOccupied(bool allowed,Func<bool?> read) => !allowed || read()!=false;
+
+    // Only the callback may read a pixel, after the native adapter verifies the
+    // corresponding visible target root and client rectangle. Unknown stays occupied.
+    internal static bool SampleHeadOccupied(PixelRect pet,Func<PixelPoint,uint?> read)
+    {
+        var probe=HeadProbe(pet);
+        int w=probe.Width-1,h=probe.Height-1,y=probe.Bottom-1;
+        uint? first=null;
+        int variation=0;
+        for(int row=0;row<3;row++)
+        for(int col=0;col<7;col++)
+        {
+            var point=new PixelPoint(probe.Left+w*col/6,y-h*row/2);
+            if(read(point) is not uint value || value==uint.MaxValue)return true;
+            if(first is uint a)
+            {
+                int distance=Math.Abs((int)(value&255)-(int)(a&255))+
+                    Math.Abs((int)((value>>8)&255)-(int)((a>>8)&255))+
+                    Math.Abs((int)((value>>16)&255)-(int)((a>>16)&255));
+                if(distance>35)variation++;
+            }
+            else first=value;
+        }
+        return variation>1;
+    }
     public static PixelRect? PlaceAvoidingProbe(PixelRect work,PixelRect pet,int width,int height,bool headOccupied,int margin)
     {
         var probe=HeadProbe(pet);
@@ -98,5 +125,19 @@ internal sealed class ClickFilter
         bool click = !_dragged && hit && milliseconds >= _started && milliseconds - _started <= 600;
         Reset();
         return click;
+    }
+}
+
+// All synchronous native dialogs can re-enter the dispatcher. Preserve the
+// existing card layout and expiry until the outermost dialog has closed.
+internal sealed class ModalInteraction
+{
+    private int depth;
+    internal bool Active=>depth>0;
+    internal T Run<T>(Func<T> show,Action onClosed)
+    {
+        depth++;
+        try{return show();}
+        finally{depth--;onClosed();}
     }
 }

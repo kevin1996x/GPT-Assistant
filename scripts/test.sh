@@ -5,16 +5,29 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/gpt-assistant-tests.XXXXXXXX")
 echo "Isolated test results: $work"
 PYTHONDONTWRITEBYTECODE=1 python3 Tests/UpdateManifestScriptTests.py
+PYTHONDONTWRITEBYTECODE=1 python3 Tests/StatisticsScopeTests.py
+PYTHONDONTWRITEBYTECODE=1 python3 Tests/AvoidanceWiringTests.py
 python3 Tests/ThemeContrastTests.py --mac-only
+python3 Tests/ChartContrastTests.py
 python3 scripts/make-demo-assets.py "$work/assets"
+xcrun swiftc -swift-version 5 Sources/StatusMenuArtwork.swift Tests/StatusMenuArtworkTests.swift -o "$work/status-artwork"
+"$work/status-artwork" "$work/assets/lumen.png"
 awk '/^let iso = /{exit} {print}' Sources/RemielleUsage.swift > "$work/Models.swift"
 xcrun swiftc -swift-version 5 "$work/Models.swift" Sources/LiveQuota.swift Tests/QuotaTests.swift -o "$work/quota"
 xcrun swiftc -swift-version 5 Sources/MessageAvoidance.swift Tests/MessageAvoidanceTests.swift -o "$work/message-avoidance"
 xcrun swiftc -swift-version 5 Sources/SingleInstance.swift Tests/SingleInstanceTests.swift -o "$work/single-instance"
 "$work/single-instance"
 "$work/message-avoidance"
+# Isolate the actual pure placement implementation without creating a GUI.
+{ printf 'import Foundation\n'; awk '/^let width:CGFloat=/{print;next} /^let compactHeight:CGFloat=/{print;next} /^struct Placement:Equatable/{copy=1} /^func appKitRect\(/{copy=0} copy{print}' Sources/RemielleUsage.swift; } > "$work/IndependentPlacement.swift"
+xcrun swiftc -swift-version 5 "$work/IndependentPlacement.swift" Sources/MessageAvoidance.swift Tests/IndependentPlacementTests.swift -o "$work/independent-placement"
+"$work/independent-placement"
 xcrun swiftc -swift-version 5 Sources/RunMode.swift Tests/RunModeTests.swift -o "$work/run-mode"
 "$work/run-mode"
+xcrun swiftc -swift-version 5 Sources/RunMode.swift Tests/StatusIconTests.swift -o "$work/status-icon"
+"$work/status-icon"
+xcrun swiftc -swift-version 5 Sources/IndependentDockPlacement.swift Tests/IndependentDockTests.swift -o "$work/independent-dock"
+"$work/independent-dock"
 xcrun swiftc -swift-version 5 Sources/CardPresentation.swift Tests/CardPresentationTests.swift -o "$work/card-presentation"
 "$work/card-presentation"
 xcrun swiftc -swift-version 5 Sources/UpdateRelease.swift Tests/UpdateTests.swift -o "$work/update"
@@ -26,9 +39,23 @@ xcrun swiftc -swift-version 5 Sources/UpdateRelease.swift Sources/UpdateArchive.
 xcrun swiftc -swift-version 5 Sources/LocalLumen.swift Tests/LocalLumenTests.swift -o "$work/local-lumen"
 "$work/local-lumen" "$work/assets"
 "$work/quota"
-xcrun swiftc -swift-version 5 Sources/Motion.swift Tests/MotionTests.swift -o "$work/motion"
+xcrun swiftc -swift-version 5 -parse-as-library Sources/StatisticsOptions.swift Tests/StatisticsOptionsTests.swift -o "$work/stats-options"
+"$work/stats-options"
+xcrun swiftc -swift-version 5 Sources/PlusExhaustion.swift Tests/PlusExhaustionTests.swift -o "$work/plus-exhaustion"
+"$work/plus-exhaustion"
+xcrun swiftc -parse-as-library -swift-version 5 Sources/SubscriptionDate.swift Tests/SubscriptionDateTests.swift -o "$work/subscription-date"
+"$work/subscription-date"
+xcrun swiftc -swift-version 5 Sources/StatisticsOptions.swift Sources/TokenUsage.swift Sources/Motion.swift Sources/TokenDailyHistory.swift Tests/TokenDailyTests.swift -o "$work/token-daily"
+"$work/token-daily"
+xcrun swiftc -swift-version 5 Sources/StatisticsOptions.swift Sources/TokenUsage.swift Tests/TokenUsageTests.swift -o "$work/token-usage"
+"$work/token-usage"
+# Exercise the real observer without launching AppKit or observing user files.
+{ awk '/^func color\(/{exit} {print}' Sources/RemielleUsage.swift; cat Tests/TokenObservationTests.swift; } > "$work/main.swift"
+xcrun swiftc -swift-version 5 Sources/StatisticsOptions.swift Sources/TokenUsage.swift Sources/Motion.swift "$work/main.swift" -o "$work/token-observer"
+"$work/token-observer"
+xcrun swiftc -swift-version 5 Sources/StatisticsOptions.swift Sources/TokenUsage.swift Sources/Motion.swift Tests/MotionTests.swift -o "$work/motion"
 "$work/motion" "$work/assets/remielle/timing.json"
-xcrun swiftc -swift-version 5 Sources/Motion.swift Tests/SessionSafetyTests.swift -o "$work/sessions"
+xcrun swiftc -swift-version 5 Sources/StatisticsOptions.swift Sources/TokenUsage.swift Sources/Motion.swift Tests/SessionSafetyTests.swift -o "$work/sessions"
 "$work/sessions"
 xcrun swiftc -swift-version 5 Sources/HeadArea.swift Sources/MessageAvoidance.swift Tests/AlphaTests.swift -o "$work/alpha"
 "$work/alpha"
@@ -38,6 +65,8 @@ bash scripts/build.sh --demo-output "$work/demo"
 demo="$work/demo/RemielleUsage.app"
 test "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$demo/Contents/Info.plist")" = local.gptassistant.demo
 test "$(/usr/bin/plutil -extract GPTAssistantDemo raw "$demo/Contents/Info.plist")" = true
+test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$demo/Contents/Info.plist")" = 1.4.0
+test "$(/usr/bin/plutil -extract CFBundleVersion raw "$demo/Contents/Info.plist")" = 37
 /usr/bin/codesign --verify --strict "$demo"
 xcrun swiftc -swift-version 5 -parse-as-library Tests/BrandNameTests.swift -o "$work/brand"
 "$work/brand" "$demo"

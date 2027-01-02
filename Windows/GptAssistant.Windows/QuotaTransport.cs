@@ -16,7 +16,7 @@ internal static class QuotaTransport
 
     // One documented read-only JSON-RPC request, no shell and no PATH lookup.
     // Only the signed executable selected by the user may be launched.
-    public static async Task<QuotaLimits?> ReadAsync(string? executable, CancellationToken revoked)
+    public static async Task<QuotaLimits?> ReadAsync(string? executable, CancellationToken revoked,bool includeAccountFingerprint=false)
     {
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(revoked);
         timer.CancelAfter(TimeSpan.FromSeconds(8));
@@ -96,7 +96,7 @@ internal static class QuotaTransport
                             await Send("{\"method\":\"initialized\"}");
                             await Send("{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}");
                         }
-                        else if (id == 2 && initialized) return QuotaRpc.Parse(text, DateTimeOffset.Now);
+                        else if (id == 2 && initialized) return QuotaRpc.Parse(text, DateTimeOffset.Now,includeAccountFingerprint);
                     }
                     catch (JsonException) { }
                 }
@@ -125,6 +125,7 @@ internal sealed class SessionPump : IDisposable
 {
     private readonly CancellationTokenSource _stop = new();
     private readonly SessionReader _reader;
+    private readonly bool _measureTokens;
     private readonly ConcurrentDictionary<string, byte> _pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _ready = new(0);
     private readonly FileSystemWatcher _watcher;
@@ -134,15 +135,17 @@ internal sealed class SessionPump : IDisposable
     private int _stopped, _refreshRequested;
     private long _lastRefresh = -60000;
 
-    public SessionPump(string root, Action<QuotaSnapshot?, SessionUpdate?> result)
+    public SessionPump(string root, Action<QuotaSnapshot?, SessionUpdate?> result, bool measureTokens,TokenDisplayOptions? tokenDisplay=null)
     {
         _result = result;
-        _reader = new SessionReader(root, enabled: true);
+        _measureTokens=measureTokens;
+        _reader = new SessionReader(root, enabled: true, measureTokens: measureTokens, tokenDisplay:tokenDisplay);
         _watcher = new FileSystemWatcher(root, "rollout-*.jsonl") { IncludeSubdirectories = true,
             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size };
         _watcher.Changed += (_, e) => Enqueue(e.FullPath);
         _watcher.Created += (_, e) => Enqueue(e.FullPath);
-        _watcher.Renamed += (_, e) => Enqueue(e.FullPath);
+        _watcher.Renamed += (_, e) => { Enqueue(e.OldFullPath); Enqueue(e.FullPath); };
+        _watcher.Deleted += (_, e) => Enqueue(e.FullPath);
         _watcher.EnableRaisingEvents = true;
         _worker = Task.Run(WorkAsync);
     }
@@ -168,6 +171,16 @@ internal sealed class SessionPump : IDisposable
         if(!ct.IsCancellationRequested)_result(recent,null);
     }
 
+    private void ReconcileLiveTokens(CancellationToken ct,bool discover)
+    {
+        ct.ThrowIfCancellationRequested();
+        foreach(var result in discover?_reader.ReconcileRecent(_enabledAt,DateTimeOffset.Now):_reader.ReconcileActive(_enabledAt))
+        {
+            ct.ThrowIfCancellationRequested();
+            _result(result.Quota,result);
+        }
+    }
+
     private async Task WorkAsync()
     {
         var ct = _stop.Token;
@@ -175,9 +188,19 @@ internal sealed class SessionPump : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             RefreshHistory(ct);
+            long lastReconcile=Environment.TickCount64,lastActiveCheck=lastReconcile;
+            if(_measureTokens)ReconcileLiveTokens(ct,discover:true);
             while (true)
             {
-                await _ready.WaitAsync(ct);
+                if(_measureTokens)
+                {
+                    long tick=Environment.TickCount64;
+                    long waitForDiscovery=15000-(tick-lastReconcile);
+                    long waitForActive=_reader.HasActiveTokens?2000-(tick-lastActiveCheck):15000;
+                    int wait=(int)Math.Clamp(Math.Min(waitForDiscovery,waitForActive),0,15000);
+                    await _ready.WaitAsync(wait,ct);
+                }
+                else await _ready.WaitAsync(ct);
                 if(Interlocked.Exchange(ref _refreshRequested,0)!=0 &&
                     Environment.TickCount64-Interlocked.Read(ref _lastRefresh)>=60000) RefreshHistory(ct);
                 foreach (var p in _pending.Keys)
@@ -186,6 +209,17 @@ internal sealed class SessionPump : IDisposable
                     if (!_pending.TryRemove(p, out _)) continue;
                     var result = _reader.ReadChanged(p, _enabledAt);
                     if (!ct.IsCancellationRequested) _result(result.Quota, result);
+                }
+                if(_measureTokens&&Environment.TickCount64-lastReconcile>=15000)
+                {
+                    lastReconcile=Environment.TickCount64;
+                    ReconcileLiveTokens(ct,discover:true);
+                    lastActiveCheck=Environment.TickCount64;
+                }
+                else if(_measureTokens&&_reader.HasActiveTokens&&Environment.TickCount64-lastActiveCheck>=2000)
+                {
+                    lastActiveCheck=Environment.TickCount64;
+                    ReconcileLiveTokens(ct,discover:false);
                 }
             }
         }

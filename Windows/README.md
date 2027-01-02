@@ -1,6 +1,6 @@
-# RemiMate for Windows 1.3.0
+# RemiMate for Windows 1.4.0
 
-这是 RemiMate 的独立 Windows 1.3.0 版（原 GPT Assistant）。1.0.0 核心功能已在 Windows x64 和 Microsoft Store Codex 实机验收；ARM64 已通过 Windows CI，实体设备尚未实测；保留源码与 CI，本版只提供 Windows x64 预编译包。Windows 10/11 为构建目标，不作所有设备的兼容保证。Windows 原生客户端可能存在自定义宠物加载问题（见 Codex 上游 [#20730](https://github.com/openai/codex/issues/20730) 与 [#33220](https://github.com/openai/codex/issues/33220)）；本项目不修改宿主，也不声称修复上游问题。
+这是 RemiMate 的独立 Windows 1.4.0 版（原 GPT Assistant）。1.0.0 核心功能已在 Windows x64 和 Microsoft Store Codex 实机验收；ARM64 已通过 Windows CI，实体设备尚未实测；保留源码与 CI，本版只提供 Windows x64 预编译包。Windows 10/11 为构建目标，不作所有设备的兼容保证。Windows 原生客户端可能存在自定义宠物加载问题（见 Codex 上游 [#20730](https://github.com/openai/codex/issues/20730) 与 [#33220](https://github.com/openai/codex/issues/33220)）；本项目不修改宿主，也不声称修复上游问题。
 
 ## 使用
 
@@ -52,3 +52,10 @@ Windows hosted CI 验证编译、合成核心回归和离线应用自检。实�
 - 右键「软件更新」手动检查，或明确授权每日检查 GitHub 官方稳定版。检查不上传账号、额度或会话。
 - 只有预置可信发行 P-256 公钥并完成发布签名后才允许验签下载。已预置发行方确认的公开 P-256 验签密钥；未来发布须提供匹配签名及清单，验签失败不下载。仅打开通过安全 ZIP 路径/类型、主程序版本与架构校验并写入验证 Windows Internet Zone.Identifier 标记后的 ZIP；安全检查失败不打开。已验签包由用户手动安装；不自动运行安装程序，不绕过 Authenticode、SmartScreen 或 UAC。保留完整旧版目录及原用户设置便于手动回滚。若原登录启动仍指向旧目录，从新版右键再次启用并明确确认替换旧路径；不会静默更改注册表。
 - The default run mode is independent; linking to Codex exit requires a verified desktop process. Update checks are manual or opt-in daily. The owner-provisioned pinned release public key authenticates signed manifests. Invalid/missing signatures prevent package downloads. Unsafe ZIP paths, wrong main PE identity, or failed Internet Zone.Identifier verification prevent opening the ZIP. Installation remains user-controlled, with no bypass of Windows trust prompts.
+
+## 1.4 可选统计 / Optional statistics
+
+- 用量卡可独立选择 tok/s、本次 Token、完整对话累计 Token、运行时间；默认关闭。按实际可见根任务和会话累计，缓存与推理不重复；并行整体以独立会话和墙钟区间并集统计。完成后显示按各任务有效生成秒数加权的平均输出速度，缺失记录标记部分平均；不将缓存输入或工具等待算入速度。
+- 统计图独立授权，近7、30、90日；日/周、柱/折线/组合；未知空缺或折线断开、0保留；明细仅显示至少一项有记录的日期/周，覆盖范围如实显示。
+- Plus 5小时触底独立开启，按已验证当前账户观察，今日/7/30/60/90日、日均；非Plus/未知计划不展示。订阅日期手动输入、可用重置次数仅官方只读返回。
+- 不包含后续 IP 检测、公开重置公告或 OpenAI 服务状态；不启用相关后台请求。1.3 安全验签下载及手动安装流程保持不变。

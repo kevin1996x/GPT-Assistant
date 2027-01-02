@@ -7,4 +7,5 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../GptAssistant.Core/GptAssistant.Core.csproj" /></ItemGroup>
+  <ItemGroup><Compile Include="../GptAssistant.Windows/PlacementPolicy.cs" Link="PlacementPolicy.cs" /></ItemGroup>
 </Project>

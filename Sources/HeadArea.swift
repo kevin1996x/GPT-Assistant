@@ -56,13 +56,14 @@ enum HeadArea {
 final class HeadProbe:NSObject,SCStreamOutput,SCStreamDelegate {
     private var stream:SCStream?
     private var generation=0
+    private var hasVerifiedAlpha=false
     private var update:((NativeHeadFrame)->Void)?
     private(set) var target:CGWindowID?
     private(set) var targetOwner:pid_t?
     func stop(){
         generation+=1
         let old=stream
-        stream=nil;target=nil;targetOwner=nil;update=nil
+        stream=nil;target=nil;targetOwner=nil;update=nil;hasVerifiedAlpha=false
         old?.stopCapture(completionHandler:{_ in})
     }
     func begin(id:CGWindowID,host:String,owner:pid_t,update:@escaping(NativeHeadFrame)->Void) {
@@ -128,7 +129,13 @@ final class HeadProbe:NSObject,SCStreamOutput,SCStreamDelegate {
         // only from this exact active stream; the observation gate requires
         // a continuous, previously verified alpha sample for the same target.
         if let attachments=CMSampleBufferGetSampleAttachmentsArray(sampleBuffer,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]],
-           attachments.first?[.status] as? Int == SCFrameStatus.idle.rawValue {update?(.idle);return}
-        update?(.sample(HeadArea.check(sampleBuffer)))
+           attachments.first?[.status] as? Int == SCFrameStatus.idle.rawValue {
+            // New stream cannot borrow previous stream's known alpha.
+            guard hasVerifiedAlpha else{return}
+            update?(.idle);return
+        }
+        let occupied=HeadArea.check(sampleBuffer)
+        hasVerifiedAlpha=occupied != nil
+        update?(.sample(occupied))
     }
 }

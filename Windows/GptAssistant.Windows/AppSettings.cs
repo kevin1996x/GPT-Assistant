@@ -6,48 +6,81 @@ using GptAssistant.Core;
 
 namespace GptAssistant.Windows;
 
+internal sealed record StatisticsOptions
+{
+    public bool TaskTokens { get; init; }
+    public bool DailyTokens { get; init; }
+    public bool PlusExhaustions { get; init; }
+    public bool ResetCredits { get; init; }
+    public bool BillingDate { get; init; }
+}
+
 internal sealed record AppSettings
 {
     public PrivacyOptions Privacy { get; init; } = new();
+    public StatisticsOptions Statistics { get; init; } = new();
+    // Null means the legacy TaskTokens switch: only estimated speed migrates.
+    public TokenDisplayOptions? TaskCard {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TokenDisplayOptions CardDisplay=>TaskCard??new(Speed:Statistics.TaskTokens);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TokenDisplayOptions EffectiveCardDisplay=>Privacy.Sessions?CardDisplay:new();
+    public TokenChartOptions TokenChart { get; init; } = new();
+    public int PlusAverageDays {get;init;}=7;
     public string Profile { get; init; } = "remielle";
     public string Theme { get; init; } = "system";
     public CardTriggerSettings CardTriggers { get; init; } = new();
     public bool Floating { get; init; } = true;
-    public string RuntimeMode {get;init;}=RunMode.Independent;
-    public bool AutoCheckUpdates {get;init;}
-    public long LastUpdateCheckUnix {get;init;}
+    public string RuntimeMode { get; init; } = RunMode.Independent;
+    public bool AutoCheckUpdates { get; init; }
+    public long LastUpdateCheckUnix { get; init; }
     public string? CodexCli { get; init; }
-    private static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GPT Assistant");
-    private static readonly string FilePath = Path.Combine(Folder, "settings.json");
-
-    public static AppSettings Load()
+    public SubscriptionDate? BillingDate { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public StatisticsOptions EffectiveStatistics => Statistics with
     {
+        TaskTokens=Statistics.TaskTokens && Privacy.Sessions,
+        DailyTokens=Statistics.DailyTokens && Privacy.Sessions,
+        PlusExhaustions=Statistics.PlusExhaustions && Privacy.Online,
+        ResetCredits=Statistics.ResetCredits && Privacy.Online
+    };
+    private static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GPT Assistant");
+    public static AppSettings Load() => LoadFrom(Folder);
+    internal static AppSettings LoadFrom(string folder)
+    {
+        string filePath=Path.Combine(folder,"settings.json");
         try
         {
-            if (!File.Exists(FilePath) || new FileInfo(FilePath).Length > 32768) return new();
-            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new();
+            if (!File.Exists(filePath) || new FileInfo(filePath).Length > 32768) return new();
+            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(filePath)) ?? new();
             return settings with
             {
                 Privacy = settings.Privacy ?? new(),
+                Statistics = settings.Statistics ?? new(),
+                TokenChart=(settings.TokenChart??new()).Normalize(),
+                PlusAverageDays=settings.PlusAverageDays is 7 or 30 or 60 or 90?settings.PlusAverageDays:7,
                 CardTriggers = (settings.CardTriggers ?? new()).Normalize(),
                 RuntimeMode = RunMode.Normalize(settings.RuntimeMode),
                 Profile = Profiles.Valid(settings.Profile) ? settings.Profile : "remielle",
+                BillingDate = settings.BillingDate is {IsValid:true} ? settings.BillingDate : null,
                 Theme = settings.Theme is "system" or "light" or "dark" ? settings.Theme : "system"
             };
         }
         catch (Exception) { return new(); }
     }
 
-    public bool Save()
+    public bool Save() => SaveIn(Folder);
+    internal bool SaveIn(string folder)
     {
+        string filePath=Path.Combine(folder,"settings.json");
         try
         {
-            Directory.CreateDirectory(Folder);
-            var temp = Path.Combine(Folder, Guid.NewGuid().ToString("N") + ".tmp");
+            Directory.CreateDirectory(folder);
+            var temp = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
                 File.WriteAllText(temp, JsonSerializer.Serialize(this));
-                File.Move(temp, FilePath, true);
+                File.Move(temp, filePath, true);
                 return true;
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
