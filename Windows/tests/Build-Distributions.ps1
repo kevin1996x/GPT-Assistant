@@ -11,7 +11,10 @@ if ((Test-Path $OutputDirectory) -and @(Get-ChildItem -Force $OutputDirectory).C
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $project = Join-Path $root 'Windows/GptAssistant.Windows/GptAssistant.Windows.csproj'
-$version = [string](([xml](Get-Content -Raw $project)).Project.PropertyGroup.Version)
+$projectXml = [xml](Get-Content -LiteralPath $project -Raw)
+$versionNodes = $projectXml.SelectNodes('/Project/PropertyGroup[not(@Condition)]/Version[not(@Condition)]')
+if ($versionNodes.Count -ne 1) { throw 'Expected exactly one unconditional release Version' }
+$version = $versionNodes.Item(0).InnerText.Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version" }
 $names = if ($Edition -eq 'Both') { @('Full','Lite') } else { @($Edition) }
 $hashes = @()

@@ -718,11 +718,16 @@ extension TokenChartController {
             precondition(controller.lease==nil && controller.period?.isEnabled==false)
             for count in [7,30,90] {
                 let calendar=Calendar.current
-                let days=(0..<count).map { i in
-                    DailyTokenDay(date:calendar.date(byAdding:.day,value:i-count+1,to:Date())!,
-                                  knownTokens:i==0 ? nil:Int64((i-1)*302666667))
+                let days: [DailyTokenDay] = (0..<count).map { (i: Int) -> DailyTokenDay in
+                    let dayOffset: Int = i - count + 1
+                    let date: Date = calendar.date(byAdding: .day, value: dayOffset, to: Date())!
+                    let knownTokens: Int64? = i == 0 ? nil : (Int64(i) - 1) * 302_666_667
+                    return DailyTokenDay(date: date, knownTokens: knownTokens)
                 }
-                view.report=DailyTokenReport(days:days,calendar:calendar,knownTotal:days.compactMap(\.knownTokens).reduce(0,+),filesRead:1,boundedOrIncomplete:true)
+                let knownTotal: Int64 = days.compactMap { (day: DailyTokenDay) -> Int64? in
+                    day.knownTokens
+                }.reduce(Int64(0), +)
+                view.report=DailyTokenReport(days:days,calendar:calendar,knownTotal:knownTotal,filesRead:1,boundedOrIncomplete:true)
                 controller.period?.selectedSegment=count==7 ? 0:count==30 ? 1:2
                 controller.period?.isEnabled=true
                 controller.tokenTotal?.stringValue="近 \(count) 天已知合计：\(TokenBatchSnapshot.number(view.report!.knownTotal!)) Token"
