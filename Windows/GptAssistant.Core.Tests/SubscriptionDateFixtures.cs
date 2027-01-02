@@ -35,6 +35,15 @@ internal static class SubscriptionDateFixtures
         Require(Make(2027,11,8).DaysRemaining(Instant("2027-11-06T20:00:00Z"),pacific)==2,"fall DST day count");
         Require(Make(2028,3,1).DaysRemaining(new DateOnly(2028,2,28))==2,"leap day included");
         Require(Make(2028,1,1).DaysRemaining(new DateOnly(2027,12,31))==1,"year boundary");
+        // Compact row uses civil calendar days and keeps the year in the
+        // manual-record tooltip. No guessed recurrence or account assertion.
+        Require(expiry.CardPresentation(crossing,pacific)?.Text=="到期 1月31日 · 剩余1天","card expiry, local tomorrow");
+        Require(expiry.CardPresentation(crossing,tokyo)?.Text=="到期 1月31日 · 今天","card expiry, local today");
+        Require(expiry.CardPresentation(Instant("2027-02-02T12:00:00Z"),TimeZoneInfo.Utc)?.Text=="到期 1月31日 · 已过2天","card expiry, past remains manual");
+        var renewal=Make(2027,1,28).CardPresentation(Instant("2027-01-02T10:00:00Z"),TimeZoneInfo.Utc);
+        Require(renewal?.Text=="续费 1月28日 · 剩余26天"&&renewal.ToolTip.Contains("2027-01-28")&&renewal.ToolTip.Contains("手动")&&renewal.ToolTip.Contains("不代表"),"card renewal label and explicit manual full date tooltip");
+        Require(Make(2028,1,1).CardPresentation(Instant("2027-12-31T12:00:00Z"),TimeZoneInfo.Utc)?.Text=="续费 1月1日 · 剩余1天","card year rollover");
+        Require(new SubscriptionDate(SubscriptionDateKind.Expiry,2027,2,30).CardPresentation(crossing,pacific) is null,"card invalid manual date hidden");
         var saved=JsonSerializer.Deserialize<SubscriptionDate>(JsonSerializer.Serialize(expiry));
         Require(saved==expiry && saved.IsValid,"settings model round trip");
         var invalid=JsonSerializer.Deserialize<SubscriptionDate>("""{"Kind":1,"Year":2027,"Month":2,"Day":30}""");

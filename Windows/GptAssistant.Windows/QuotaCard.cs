@@ -13,8 +13,8 @@ internal sealed class QuotaCard : PassiveWindow
 {
     private readonly Border _border;
     private readonly TextBlock _plan, _profile, _source, _status, _token;
-    private readonly TextBlock _current, _conversation, _duration;
-    public static double DisplayHeight(TokenDisplayOptions options)=>CardHeight+18*((options.Current?1:0)+(options.Conversation?1:0)+(options.Duration?1:0));
+    private readonly TextBlock _current, _conversation, _duration, _billingDate;
+    public static double DisplayHeight(TokenDisplayOptions options,bool showBillingDate=false)=>CardHeight+18*((options.Current?1:0)+(options.Conversation?1:0)+(options.Duration?1:0)+(showBillingDate?1:0));
     private readonly Row _short, _long;
     public const double CardWidth = 326, CardHeight = 218;
     private Brush _foreground = Brushes.Black, _muted = Brushes.Gray, _track = Brushes.LightGray, _accent = Brushes.MediumPurple;
@@ -75,6 +75,8 @@ internal sealed class QuotaCard : PassiveWindow
         _status.Margin = new Thickness(0, 9, 0, 0);
         _status.TextWrapping = TextWrapping.NoWrap;
         stack.Children.Add(_status);
+        _billingDate=Metric();
+        AutomationProperties.SetAutomationId(_billingDate,"QuotaCardBillingDate");
         _border.Child = stack;
         Content = _border;
         ApplyTheme("light", "remielle", darkOverride: false);
@@ -108,7 +110,7 @@ internal sealed class QuotaCard : PassiveWindow
         _yellow = colors.Yellow;
         _red = colors.Red;
         _plan.Foreground = _foreground; _profile.Foreground = _accent;
-        _source.Foreground = _muted; _status.Foreground = _muted; _token.Foreground=_muted;_current.Foreground=_conversation.Foreground=_duration.Foreground=_foreground;
+        _source.Foreground = _muted; _status.Foreground = _muted; _token.Foreground=_muted;_current.Foreground=_conversation.Foreground=_duration.Foreground=_billingDate.Foreground=_foreground;
         foreach (var row in new[] { _short, _long })
         {
             row.Label.Foreground = _foreground; row.Countdown.Foreground = _muted;
@@ -119,7 +121,7 @@ internal sealed class QuotaCard : PassiveWindow
     private static string Plan(string? plan) => plan?.ToLowerInvariant() switch
     { "plus" => "Plus 套餐", "pro" => "Pro", "free" => "Free", "team" => "Team", "business" => "Business", "enterprise" => "Enterprise", "edu" => "Edu", _ => "套餐未知" };
 
-    public void Refresh(QuotaSnapshot? snapshot, string profile, string status, DateTimeOffset now, bool delayed, TokenBatch? tokenBatch=null,TokenDisplayOptions? display=null)
+    public void Refresh(QuotaSnapshot? snapshot, string profile, string status, DateTimeOffset now, bool delayed, TokenBatch? tokenBatch=null,TokenDisplayOptions? display=null,SubscriptionDate? billingDate=null,TimeZoneInfo? dateZone=null)
     {
         _plan.Text = "◇  " + Plan(snapshot?.Limits.PlanType);
         _profile.Text = Profiles.CardLabel(profile);
@@ -127,10 +129,15 @@ internal sealed class QuotaCard : PassiveWindow
         _status.Text = status;
         var options=display??(tokenBatch is null?new():new(Speed:true));
         TokenBatch? meter=options.Any?tokenBatch?.At(now):null;
-        Height=DisplayHeight(options);
+        var date=billingDate?.CardPresentation(now,dateZone);
+        Height=DisplayHeight(options,date is not null);
+        _billingDate.Visibility=date is null?Visibility.Collapsed:Visibility.Visible;
+        _billingDate.Text=date?.Text??"";
+        _billingDate.ToolTip=date?.ToolTip;
+        AutomationProperties.SetName(_billingDate,_billingDate.Text);
         bool show=options.Speed;
         _token.Visibility=show?Visibility.Visible:Visibility.Collapsed;
-        _token.Text=show?(meter?.SpeedLabel??"— tok/s"):"";
+        _token.Text=show?(meter?.CardSpeedLabel??"— tok/s"):"";
         string? detail=options.Any?(meter??TokenBatch.Empty).DisplayDetail(options,now):null;
         _token.ToolTip=show?detail:null;
         _border.ToolTip=detail;
@@ -144,7 +151,7 @@ internal sealed class QuotaCard : PassiveWindow
         Metric(_duration,options.Duration,"运行时间："+TokenBatch.DurationLabel(meter?.Elapsed(now)));
         RefreshRow(_short, snapshot?.Limits.Primary, now, delayed);
         RefreshRow(_long, snapshot?.Limits.Secondary, now, delayed);
-        AutomationProperties.SetName(this, _plan.Text + "，" + _short.Balance.Text + "，" + _long.Balance.Text + "，" + _source.Text + (options.Any?"，"+string.Join("，",new[]{_token.Text,_current.Text,_conversation.Text,_duration.Text}):""));
+        AutomationProperties.SetName(this, _plan.Text + "，" + _short.Balance.Text + "，" + _long.Balance.Text + "，" + _source.Text + (options.Any?"，"+string.Join("，",new[]{_token.Text,_current.Text,_conversation.Text,_duration.Text}):"")+(date is null?"":"，"+date.Text));
     }
 
     private void RefreshRow(Row row, QuotaWindow? value, DateTimeOffset now, bool delayed)

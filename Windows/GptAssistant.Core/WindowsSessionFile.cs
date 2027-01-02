@@ -112,4 +112,41 @@ internal static class WindowsSessionFile
         catch(ArgumentException){return null;}
         finally{handle?.Dispose();}
     }
+    // Fixed sibling of the already safe sessions root, not an arbitrary
+    // caller-controlled filename. Recheck opened and named identity after
+    // reading, including size/write stamp, volume, final path and hardlinks.
+    internal static byte[]? ReadFixedIndex(string sessionsRoot,CancellationToken cancellation)
+    {
+        if(!OperatingSystem.IsWindows()||!Path.IsPathFullyQualified(sessionsRoot))return null;
+        try
+        {
+            sessionsRoot=Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessionsRoot));
+            var parent=Path.GetDirectoryName(sessionsRoot);
+            if(parent is null||!string.Equals(Path.GetFileName(sessionsRoot),"sessions",StringComparison.OrdinalIgnoreCase)||
+                !string.Equals(Path.GetFileName(parent),".codex",StringComparison.OrdinalIgnoreCase)||
+                !SafeAncestors(sessionsRoot,true)||!SafeAncestors(parent,true))return null;
+            var path=Path.Combine(parent,"session_index.jsonl");
+            cancellation.ThrowIfCancellationRequested();
+            using var anchor=CreateFileW(parent,ReadAttributes,3,IntPtr.Zero,OpenExisting,OpenReparsePoint|BackupSemantics,IntPtr.Zero);
+            if(anchor.IsInvalid||!GetFileInformationByHandle(anchor,out var directory)||(directory.Attributes&(FileAttributeDirectory|FileAttributeReparsePoint))!=FileAttributeDirectory)return null;
+            var canonical=FinalPath(anchor);if(canonical is null)return null;
+            using var handle=CreateFileW(path,GenericRead,ShareReadWriteDelete,IntPtr.Zero,OpenExisting,OpenReparsePoint,IntPtr.Zero);
+            if(handle.IsInvalid||GetFileType(handle)!=FileTypeDisk||!GetFileInformationByHandle(handle,out var initial)||initial.Links!=1||
+                (initial.Attributes&(FileAttributeDirectory|FileAttributeReparsePoint))!=0||initial.Volume!=directory.Volume||initial.SizeHigh!=0||
+                initial.SizeLow>SessionTitleIndex.MaxBytes)return null;
+            string expected=Path.Combine(canonical,"session_index.jsonl");
+            if(FinalPath(handle)!=expected||!SafeAncestors(path,false))return null;
+            using var stream=new FileStream(handle,FileAccess.Read,4096,isAsync:false);
+            byte[] bytes=TokenHistory.ReadAt(stream,0,(int)initial.SizeLow,cancellation);
+            static bool Same(FileInfo a,FileInfo b)=>a.Volume==b.Volume&&a.IndexLow==b.IndexLow&&a.IndexHigh==b.IndexHigh&&
+                a.SizeLow==b.SizeLow&&a.SizeHigh==b.SizeHigh&&a.Written.Low==b.Written.Low&&a.Written.High==b.Written.High&&
+                b.Links==1&&(b.Attributes&(FileAttributeDirectory|FileAttributeReparsePoint))==0;
+            if(bytes.Length!=initial.SizeLow||!GetFileInformationByHandle(stream.SafeFileHandle,out var final)||!Same(initial,final)||
+                FinalPath(stream.SafeFileHandle)!=expected||!SafeAncestors(sessionsRoot,true))return null;
+            using var named=CreateFileW(path,ReadAttributes,ShareReadWriteDelete,IntPtr.Zero,OpenExisting,OpenReparsePoint,IntPtr.Zero);
+            if(named.IsInvalid||!GetFileInformationByHandle(named,out var namedInfo)||!Same(initial,namedInfo)||FinalPath(named)!=expected)return null;
+            cancellation.ThrowIfCancellationRequested();return bytes;
+        }
+        catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}catch(ArgumentException){return null;}catch(NotSupportedException){return null;}
+    }
 }

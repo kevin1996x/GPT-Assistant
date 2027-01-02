@@ -43,5 +43,11 @@ mkdir "$work/check"
 /usr/bin/ditto -x -k "$out" "$work/check"
 /usr/bin/codesign --verify --deep --strict "$work/check/GPT-Assistant-$version/RemielleUsage.app"
 [[ -x "$work/check/GPT-Assistant-$version/install.command" && -x "$work/check/GPT-Assistant-$version/scripts/install.sh" ]] || exit 1
+# Native pets ship inside the Mac archive. Check the extracted files byte for byte.
+for pet in remielle xiaobai-a xiaobai-b2 xiaobai-seat; do
+    for file in pet.json spritesheet.webp; do
+        /usr/bin/cmp "pets/$pet/$file" "$work/check/GPT-Assistant-$version/pets/$pet/$file"
+    done
+done
 (cd build/ci && /usr/bin/shasum -a 256 "$(basename "$out")" > SHA256SUMS.txt)
 echo "Verified macOS archive: $out"

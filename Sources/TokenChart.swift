@@ -1,9 +1,14 @@
 import AppKit
 
-/// A user-selected utility is an ordinary window: restore it, activate the
-/// app, then focus only that existing window. Background refresh never calls
-/// this routine and no floating window level or persistent pin is changed.
+/// Utility panels float above ordinary app windows, below modal/system
+/// levels. Only a deliberate show action activates/restores/focuses them.
+/// Background content refresh never invokes this routine.
 enum UtilityWindowPresentation {
+    static func configureFloating(_ window:NSWindow) {
+        if let panel=window as? NSPanel,!panel.isFloatingPanel {panel.isFloatingPanel=true}
+        if window.level != .floating {window.level = .floating}
+        window.hidesOnDeactivate=false
+    }
     static func perform(minimized:Bool,activate:()->Void,restore:()->Void,front:()->Void) {
         activate()
         if minimized {restore()}
@@ -47,7 +52,7 @@ final class TokenBarsView:NSView {
     private func detailText(for rows:[TokenHistoryBucket],empty:String)->String {
         let f=formatter(full:true)
         let content=rows.map{bucket in
-            let value=bucket.knownTokens.map{String($0)+" 已知 Token"} ?? "未知"
+            let value=bucket.knownTokens.map{TokenBatchSnapshot.number($0)+" 已知 Token"} ?? "未知"
             let coverage=granularity == .weekly ? "（已观察 \(bucket.observedDays)/\(bucket.dayCount) 天"+(bucket.dayCount<7 ? "，区间内部分周）":"）"):""
             return label(bucket,f)+"："+value+coverage
         }
@@ -159,6 +164,14 @@ final class TokenChartController:NSObject,NSWindowDelegate {
     private var averagePeriod:NSSegmentedControl?
     private var averageSummary:NSTextField?
     private var plusHelpText=""
+    private var windowUsage:((Int)->[PlusWindowSample]?)?
+    private var clearWindowUsage:(()->Bool)?
+    private var windowUsageGroup:NSStackView?
+    private var usagePeriod:NSSegmentedControl?
+    private var usageSummary:NSTextField?
+    private var usageBars:PlusWindowUsageBars?
+    private var usageDetail:NSButton?
+    private var usagePopover:NSPopover?
     private var modeSelector:NSSegmentedControl?
     private var groupSelector:NSSegmentedControl?
     private var detailsButton:NSButton?
@@ -196,17 +209,17 @@ final class TokenChartController:NSObject,NSWindowDelegate {
     /// Must be called from the main thread by the explicitly selected menu.
     func show(root:URL,sessionsAuthorized:@escaping ()->Bool,plusStore:PlusExhaustionStore,
               quotaAuthorized:@escaping ()->Bool,renewalStore:SubscriptionDateStore,
-              plusAccount:@escaping ()->String? = {nil},resetCredits:@escaping ()->Int?,options:()->StatisticsOptions,style:()->BubbleStyle){
+              plusAccount:@escaping ()->String? = {nil},resetCredits:@escaping ()->Int?,windowUsage:((Int)->[PlusWindowSample]?)?=nil,clearWindowUsage:(()->Bool)?=nil,options:()->StatisticsOptions,style:()->BubbleStyle){
         let selected=options(),theme=style()
         let reuse=window != nil && self.options==selected && self.root==root
         if !reuse {closeAndClear()}
         else if self.style != theme {applyTheme(theme)}
-        self.options=selected;self.style=theme;self.plusAccount=plusAccount
+        self.options=selected;self.style=theme;self.plusAccount=plusAccount;self.windowUsage=windowUsage;self.clearWindowUsage=clearWindowUsage
         precondition(Thread.isMainThread)
         self.root=root;self.sessionsAuthorized=sessionsAuthorized;self.quotaAuthorized=quotaAuthorized
         self.plusStore=plusStore;self.renewalStore=renewalStore;self.resetCredits=resetCredits
         if window==nil {makeWindow()}
-        if (self.options.resetCredits || self.options.plusExhaustion),resetUITimer==nil {
+        if (self.options.resetCredits || self.options.plusExhaustion || self.options.plusWindowUsage),resetUITimer==nil {
             let timer=Timer(timeInterval:5,repeats:true){[weak self] _ in self?.refreshCreditsAndAccount()}
             resetUITimer=timer;RunLoop.main.add(timer,forMode:.common)
         }
@@ -221,11 +234,13 @@ final class TokenChartController:NSObject,NSWindowDelegate {
         #endif
         if let window {UtilityWindowPresentation.show(window)}
     }
+    func updateAppearance(_ next:BubbleStyle){if window != nil && style != next {applyTheme(next);style=next}}
     private func applyTheme(_ next:BubbleStyle){
         let previous=style
         window?.appearance=next.panelAppearance;window?.backgroundColor=next.low
         func recolor(_ view:NSView){
             if let bar=view as? TokenBarsView {bar.style=next;bar.needsDisplay=true}
+            if let bar=view as? PlusWindowUsageBars {bar.theme=next}
             if let field=view as? NSTextField {
                 if field.textColor==previous.sub {field.textColor=next.sub}
                 else if field.textColor==previous.ink {field.textColor=next.ink}
@@ -271,6 +286,8 @@ final class TokenChartController:NSObject,NSWindowDelegate {
         bars?.report=nil;plusSummary?.stringValue="";resetSummary?.stringValue="";tokenTotal?.stringValue=""
         tokenHelpText="";tokenInfo=nil;mainStack=nil
         plusAccount=nil;shownAccount=nil;exhaustionGroup=nil;averagePeriod=nil;averageSummary=nil;plusHelpText="";modeSelector=nil;groupSelector=nil;detailsButton=nil
+        usagePopover?.close();usagePopover=nil;usageBars?.samples=[];usageSummary?.stringValue=""
+        windowUsage=nil;clearWindowUsage=nil;windowUsageGroup=nil;usagePeriod=nil;usageSummary=nil;usageBars=nil;usageDetail=nil
         root=nil;sessionsAuthorized=nil;quotaAuthorized=nil;plusStore=nil;renewalStore=nil;resetCredits=nil
         period=nil;bars=nil;tokenTotal=nil;plusGroup=nil;plusSummary=nil;resetSummary=nil;dateKind=nil;picker=nil;dateSummary=nil
         dateEditRow=nil;dateSummaryRow=nil;dateCancel=nil;dateEditor=SubscriptionDateEditor(stored:nil);clearDate=nil;refreshButton=nil
@@ -285,8 +302,8 @@ final class TokenChartController:NSObject,NSWindowDelegate {
         return field
     }
     private func makeWindow(){
-        let win=NSWindow(contentRect:NSRect(x:0,y:0,width:650,height:635),styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
-        win.appearance=style.panelAppearance;win.backgroundColor=style.low;win.title="统计与套餐 · RemiMate";win.isReleasedWhenClosed=false;win.hidesOnDeactivate=false;win.delegate=self;win.center()
+        let win=NSPanel(contentRect:NSRect(x:0,y:0,width:650,height:635),styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
+        win.appearance=style.panelAppearance;win.backgroundColor=style.low;win.title="统计与套餐 · RemiMate";win.isReleasedWhenClosed=false;UtilityWindowPresentation.configureFloating(win);win.delegate=self;win.center()
         let stack=NSStackView();stack.orientation = .vertical;stack.alignment = .leading;stack.spacing=10;stack.detachesHiddenViews=true
         mainStack=stack
         stack.translatesAutoresizingMaskIntoConstraints=false
@@ -297,8 +314,8 @@ final class TokenChartController:NSObject,NSWindowDelegate {
             stack.topAnchor.constraint(equalTo:content.topAnchor,constant:18),
             stack.bottomAnchor.constraint(lessThanOrEqualTo:content.bottomAnchor,constant:-18)])
         func full(_ view:NSView){stack.addArrangedSubview(view);view.widthAnchor.constraint(equalTo:stack.widthAnchor).isActive=true}
-        if !options.dailyHistory && !options.plusExhaustion && !options.resetCredits && !options.subscriptionDate {
-            full(label("在「统计与提醒」中开启项目。"))
+        if !options.dailyHistory && !options.plusExhaustion && !options.resetCredits && !options.subscriptionDate && !options.plusWindowUsage {
+            full(label("在「统计与套餐」中开启项目。"))
         }
         if options.dailyHistory {
         let title=label("Token 消耗统计",size:19,weight:.semibold)
@@ -343,6 +360,22 @@ final class TokenChartController:NSObject,NSWindowDelegate {
         reset.widthAnchor.constraint(equalTo:plus.widthAnchor).isActive=true
         }
         plusGroup=plus;full(plus)
+        }
+        if options.plusWindowUsage {
+            let group=NSStackView();group.orientation = .vertical;group.alignment = .leading;group.spacing=5
+            windowUsageGroup=group
+            group.addArrangedSubview(header([label("Plus 5 小时触底用量",size:14,weight:.semibold),
+                helpButton("Plus 5 小时触底用量说明",action:#selector(showWindowUsageHelp)),
+                NSButton(title:"清除本机记录…",target:self,action:#selector(clearUsage))]))
+            let filter=NSSegmentedControl(labels:["7 天","30 天","60 天","90 天"],trackingMode:.selectOne,target:self,action:#selector(changeUsagePeriod))
+            filter.selectedSegment=0;usagePeriod=filter
+            let details=NSButton(title:"明细",target:self,action:#selector(showUsageDetails));usageDetail=details
+            group.addArrangedSubview(header([filter,details]))
+            let total=label("本机已知样本均值：—",size:12);total.isSelectable=true;usageSummary=total;group.addArrangedSubview(total)
+            total.widthAnchor.constraint(equalTo:group.widthAnchor).isActive=true
+            let graph=PlusWindowUsageBars(frame:.zero);graph.theme=style;graph.setAccessibilityElement(true);graph.setAccessibilityRole(.group)
+            group.addArrangedSubview(graph);graph.widthAnchor.constraint(equalTo:group.widthAnchor).isActive=true;graph.heightAnchor.constraint(equalToConstant:55).isActive=true;usageBars=graph
+            full(group)
         }
         if options.subscriptionDate {
         full(header([label("套餐日期（手动记录）",size:14,weight:.semibold),helpButton("套餐日期说明",action:#selector(showDateHelp))]))
@@ -401,7 +434,7 @@ final class TokenChartController:NSObject,NSWindowDelegate {
         #endif
         popover.show(relativeTo:button.bounds,of:button,preferredEdge:.maxY)
     }
-    @objc private func showTokenHelp(_ sender:NSButton){showHelp(tokenHelpText,from:sender)}
+    @objc private func showTokenHelp(_ sender:NSButton){showHelp(tokenHelpText+"\n"+TokenStatisticsDisclaimer.full,from:sender)}
     @objc private func showPlusHelp(_ sender:NSButton){showHelp(plusHelpText,from:sender)}
     @objc private func showDateHelp(_ sender:NSButton){showHelp("手动记录的套餐日期，不是额度重置时间。可随时修改。",from:sender)}
     private func resizeToFit(){
@@ -424,7 +457,7 @@ final class TokenChartController:NSObject,NSWindowDelegate {
         detail.isEditable=false;detail.isSelectable=true;detail.isVerticallyResizable=true
         detail.autoresizingMask=[.width];detail.textContainer?.widthTracksTextView=true
         detail.textContainerInset=NSSize(width:12,height:12);detail.drawsBackground=true;detail.backgroundColor=style.low
-        detail.string=bars.listText;detail.textColor=style.ink;detail.font=NSFont.monospacedDigitSystemFont(ofSize:13,weight:.regular)
+        detail.string=bars.listText+"\n\n"+TokenStatisticsDisclaimer.full;detail.textColor=style.ink;detail.font=NSFont.monospacedDigitSystemFont(ofSize:13,weight:.regular)
         scroll.documentView=detail
         let controller=NSViewController();controller.view=scroll
         let pop=NSPopover();pop.behavior = .transient;pop.contentViewController=controller;pop.contentSize=NSSize(width:420,height:340);helpPopover=pop
@@ -471,11 +504,55 @@ final class TokenChartController:NSObject,NSWindowDelegate {
     func refreshLiveDetails(){
         precondition(Thread.isMainThread)
         guard window != nil else{return}
-        refreshPlus()
+        refreshPlus();refreshWindowUsage()
     }
     private func refreshCreditsAndAccount(){
         let current=quotaAuthorized?()==true ? plusAccount?():nil
         if current != shownAccount {refreshPlus()} else {refreshResetCredits()}
+        refreshWindowUsage()
+    }
+    private var usageDays:Int {[7,30,60,90][max(0,min(3,usagePeriod?.selectedSegment ?? 0))]}
+    private func refreshWindowUsage(){
+        guard options.plusWindowUsage,windowUsageGroup != nil else{return}
+        let samples=sessionsAuthorized?()==true && quotaAuthorized?()==true ? windowUsage?(usageDays):nil
+        windowUsageGroup?.isHidden=samples==nil
+        usageBars?.samples=samples ?? [];usageDetail?.isEnabled=samples?.isEmpty==false
+        let known=samples?.compactMap(\.knownTokens) ?? []
+        let average=known.isEmpty ? nil:Double(known.reduce(0.0){$0+Double($1)})/Double(known.count)
+        let value=average.flatMap{n in n.isFinite && n>=0 && n<Double(Int64.max) ? TokenBatchSnapshot.number(Int64(n.rounded())):nil} ?? "—"
+        usageSummary?.stringValue="本机已知样本均值："+value+" tok · "+String(known.count)+"/"+String(samples?.count ?? 0)+" 个窗口"+(known.isEmpty ? "":" · 部分")
+        if samples==nil {usagePopover?.close();if helpPopover===usagePopover {helpPopover=nil};usagePopover=nil}
+        resizeToFit()
+    }
+    @objc private func changeUsagePeriod(){refreshWindowUsage()}
+    @objc private func showWindowUsageHelp(_ sender:NSButton){
+        showHelp("只统计已触底的 Plus 5 小时窗口，每窗记录一次；未触底不纳入。数值为本机可观察的 Token 消耗，其他设备、缺失日志可能导致部分或未知。均值只计已知样本；— 不代表 0。仅供参考，非官方套餐扣减。",from:sender);usagePopover=helpPopover
+    }
+    @objc private func showUsageDetails(_ sender:NSButton){
+        guard sessionsAuthorized?()==true,quotaAuthorized?()==true,let samples=windowUsage?(usageDays),!samples.isEmpty else{return}
+        helpPopover?.close()
+        let scroll=NSScrollView(frame:NSRect(x:0,y:0,width:440,height:300));scroll.hasVerticalScroller=true
+        let text=NSTextView(frame:NSRect(x:0,y:0,width:420,height:300));text.isEditable=false;text.isSelectable=true;text.isVerticallyResizable=true
+        text.autoresizingMask=[.width];text.textContainer?.widthTracksTextView=true;text.textColor=style.ink;text.backgroundColor=style.low
+        text.font = .monospacedDigitSystemFont(ofSize:12,weight:.regular)
+        let f=DateFormatter();f.dateFormat="MM-dd HH:mm"
+        text.string=samples.reversed().map{sample in
+            f.string(from:Date(timeIntervalSince1970:sample.windowStart))+" 至 "+f.string(from:Date(timeIntervalSince1970:sample.resetAt))+"\n触底 "+f.string(from:Date(timeIntervalSince1970:sample.exhaustedAt))+" · 本机 "+(sample.knownTokens.map{TokenBatchSnapshot.number($0)+" tok（部分）"} ?? "—")+"\n"
+        }.joined(separator:"\n")
+        scroll.documentView=text
+        let controller=NSViewController();controller.view=scroll
+        let pop=NSPopover();pop.behavior = .transient;pop.contentViewController=controller;pop.contentSize=NSSize(width:440,height:300);helpPopover=pop;usagePopover=pop
+        #if REMIMATE_DEMO
+        if demoBundle{return}
+        #endif
+        pop.show(relativeTo:sender.bounds,of:sender,preferredEdge:.maxY)
+    }
+    @objc private func clearUsage(){
+        guard sessionsAuthorized?()==true,quotaAuthorized?()==true,windowUsage?(usageDays) != nil else{return}
+        let alert=NSAlert();alert.messageText="清除本机触底前 Token 记录？";alert.informativeText="只删除本机观察到的触底前 Token 样本，不改变套餐或其他统计。"
+        alert.addButton(withTitle:"清除");alert.addButton(withTitle:"取消")
+        guard alert.runModal() == .alertFirstButtonReturn,sessionsAuthorized?()==true,quotaAuthorized?()==true else{return}
+        if clearWindowUsage?()==true {refreshWindowUsage()} else {usageSummary?.stringValue="无法清除本机记录"}
     }
     private func refreshPlus(){
         let allowed=quotaAuthorized?()==true
@@ -569,6 +646,7 @@ extension TokenChartController {
         focusActions.removeAll()
         UtilityWindowPresentation.perform(minimized:false,activate:{focusActions.append("activate")},restore:{focusActions.append("restore")},front:{focusActions.append("front")})
         precondition(focusActions==["activate","front"])
+        precondition(NSWindow.Level.floating.rawValue>NSWindow.Level.normal.rawValue && NSWindow.Level.floating.rawValue<NSWindow.Level.modalPanel.rawValue)
         let controller=TokenChartController()
         let suite="local.gptassistant.demo.chart."+UUID().uuidString
         let prefs=UserDefaults(suiteName:suite)!
@@ -604,7 +682,7 @@ extension TokenChartController {
         precondition(controller.averageSummary?.stringValue.hasPrefix("日均：")==true && controller.plusHelpText.contains("已观察日") && controller.plusHelpText.contains("— 未知"))
         let same=controller.window
         setup(StatisticsOptions(plusExhaustion:true),.pearl)
-        precondition(controller.window===same && controller.window?.hidesOnDeactivate==false)
+        precondition(controller.window===same && controller.window?.hidesOnDeactivate==false && controller.window?.level == .floating)
         verifiedKey=nil;controller.refreshLiveDetails();precondition(controller.exhaustionGroup?.isHidden==true)
         verifiedKey=String(repeating:"a",count:64);controller.refreshLiveDetails()
         setup(StatisticsOptions(resetCredits:true),.lunar)
@@ -692,13 +770,13 @@ extension TokenChartController {
                     controller.sessionsAuthorized={true};controller.detailsButton?.isEnabled=true
                     controller.detailsButton?.performClick(nil)
                     let result=(controller.helpPopover?.contentViewController?.view as? NSScrollView)?.documentView as? NSTextView
-                    precondition(result?.string==view.listText && result?.isSelectable==true && result?.isEditable==false)
+                    precondition(result?.string==view.listText+"\n\n"+TokenStatisticsDisclaimer.full && result?.isSelectable==true && result?.isEditable==false)
                     controller.helpPopover?.close();controller.helpPopover=nil
                     controller.detailsButton?.isEnabled=false
                     controller.tokenInfo?.performClick(nil)
                     guard let popover=controller.helpPopover,
                         let label=popover.contentViewController?.view.subviews.first as? NSTextField else{fatalError("Missing help popover")}
-                    precondition(label.stringValue==controller.tokenHelpText && label.textColor==style.ink)
+                    precondition(label.stringValue==controller.tokenHelpText+"\n"+TokenStatisticsDisclaimer.full && label.textColor==style.ink)
                     popover.close();controller.helpPopover=nil
                     precondition(!popover.isShown)
                     controller.picker?.dateValue=Date().addingTimeInterval(30*86400)
@@ -729,6 +807,48 @@ extension TokenChartController {
         precondition(controller.resetUITimer==nil && controller.bars==nil)
         print("PASS offline chart rendering 5 themes × 7/30/90 days × 3 chart modes × 2 groupings, independent opt-ins, revocation, zero and unknown, contrast/accessibility help button, popover action and saved-date rendering")
     }
+    static func checkUsageDemo(in directory:URL){
+        precondition(demoBundle)
+        let controller=TokenChartController(),account=String(repeating:"a",count:64)
+        let now=Date().timeIntervalSince1970
+        let sample=PlusWindowSample(account:account,resetAt:now+3600,windowStart:now-14400,observedFrom:now-30,exhaustedAt:now-1,knownTokens:1403270,partial:true)
+        let unknown=PlusWindowSample(account:account,resetAt:now-14400,windowStart:now-32400,observedFrom:now-18000,exhaustedAt:now-15000,knownTokens:nil,partial:true)
+        let plus=PlusExhaustionStore(fileURL:directory.appendingPathComponent("usage-demo-count.json"))
+        let name="local.remielle.usage-test."+UUID().uuidString
+        let prefs=UserDefaults(suiteName:name)!;defer{prefs.removePersistentDomain(forName:name)}
+        let renewal=SubscriptionDateStore(defaults:prefs)
+        var valid=true
+        for style in BubbleStyle.allCases {
+            controller.show(root:directory,sessionsAuthorized:{valid},plusStore:plus,quotaAuthorized:{valid},renewalStore:renewal,
+                resetCredits:{nil},windowUsage:{_ in valid ? [unknown,sample]:nil},clearWindowUsage:{false},options:{StatisticsOptions(plusWindowUsage:true)},style:{style})
+            let heading=controller.windowUsageGroup!.arrangedSubviews[0] as! NSStackView
+            let title=heading.arrangedSubviews.first as! NSTextField
+            precondition(title.stringValue=="Plus 5 小时触底用量")
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            precondition(heading.fittingSize.width<=controller.window!.contentView!.bounds.width-40+1)
+            precondition(controller.usageSummary?.stringValue.contains("1,403,270")==true)
+            precondition(controller.usageBars?.samples.count==2 && controller.usageDetail?.isEnabled==true)
+            let help=heading.arrangedSubviews.compactMap{$0 as? NSButton}.first{$0.title=="ⓘ"}!
+            precondition(help.accessibilityLabel()=="Plus 5 小时触底用量说明")
+            help.performClick(nil)
+            let explanation=(controller.usagePopover?.contentViewController?.view.subviews.first as? NSTextField)?.stringValue ?? ""
+            precondition(explanation.contains("未触底不纳入") && explanation.contains("— 不代表 0") &&
+                         explanation.contains("均值只计已知样本") && explanation.contains("仅供参考") && explanation.contains("部分或未知"))
+            controller.usagePopover?.close();controller.usagePopover=nil;controller.helpPopover=nil
+            if let view=controller.window?.contentView {
+                view.layoutSubtreeIfNeeded()
+                if let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds){
+                    view.cacheDisplay(in:view.bounds,to:bitmap)
+                    try! bitmap.representation(using:.png,properties:[:])!.write(to:directory.appendingPathComponent("plus-window-usage-\(style.rawValue).png"))
+                }
+            }
+            valid=false;controller.refreshLiveDetails();precondition(controller.windowUsageGroup?.isHidden==true && controller.usageBars?.samples.isEmpty==true)
+            valid=true
+        }
+        controller.closeAndClear()
+        print("PASS Plus Token window UI theme, known/unknown, permission withdrawal")
+    }
+
 }
 #endif
 
@@ -745,5 +865,7 @@ extension TokenChartController {
     content.bounds.fill(using:.destinationOver)
     NSGraphicsContext.restoreGraphicsState()
     try! bitmap.representation(using:.png,properties:[:])!.write(to:path)
+
+
 }
 #endif

@@ -25,9 +25,9 @@ public sealed class SessionParser
     internal bool HasActiveTokens=>measureTokens&&meter.Active;
     public IReadOnlyList<TokenTask> RetireTokens(DateTimeOffset now)=>meter.Retire(now);
     public void ClassifySource(JsonElement source)=>meter.ClassifySource(source,false);
-    public void ClassifyMetadata(JsonElement payload)=>meter.ClassifyMetadata(payload,false);
+    public void ClassifyMetadata(JsonElement payload){scope.Classify(payload);meter.ClassifyMetadata(payload,false);}
     private void ResetMotion(){turn=null;pending.Clear();pendingOverflow=false;}
-    public void Reset(){ResetMotion();meter=new(tokenDisplay);}
+    public void Reset(){ResetMotion();scope=new();meter=new(tokenDisplay);}
 
     private MotionSignal? Ask(string id,string key)
     {
@@ -41,11 +41,7 @@ public sealed class SessionParser
         return pending.Remove(key)&&pending.Count==0&&!pendingOverflow?new(MotionSignalKind.Resume,id):null;
     }
     private static string? Id(JsonElement obj,string name)=>QuotaJson.Text(obj,name,256);
-    private static bool TopLevelTurn(JsonElement p,string id)
-    {
-        var v=QuotaJson.Get(p,"root_turn_id");
-        return v.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null || (v.ValueKind==JsonValueKind.String&&v.GetString()==id);
-    }
+    private DesktopTurnScope scope=new();
     private static DateTimeOffset? Stamp(JsonElement root)
     {
         var text=QuotaJson.Text(root,"timestamp",64);
@@ -67,7 +63,8 @@ public sealed class SessionParser
             var p=QuotaJson.Get(root,"payload");
             if(p.ValueKind!=JsonValueKind.Object)return SessionUpdate.Empty;
             var reports=measureTokens?meter.Process(type,p,timestamp.Value,since):null;
-            if(timestamp<since)return SessionUpdate.Empty with {TokenReports=reports};
+            if(type=="session_meta")scope.Classify(p);
+            if(!scope.Accepts(type,p)||timestamp<since)return SessionUpdate.Empty with {TokenReports=reports};
             var kind=QuotaJson.Text(p,"type");
             MotionSignal? signal=null;
             QuotaSnapshot? quota=null;
@@ -75,7 +72,6 @@ public sealed class SessionParser
             if(type=="event_msg")
             {
                 var id=Id(p,"turn_id");
-                if(id is not null&&!TopLevelTurn(p,id))return SessionUpdate.Empty with {TokenReports=reports};
                 if(!string.IsNullOrEmpty(id))
                 {
                     switch(kind)

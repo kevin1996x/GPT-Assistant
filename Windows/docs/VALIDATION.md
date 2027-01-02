@@ -1,5 +1,16 @@
 # Windows development verification
 
+## 1.5.0 release acceptance (2027-01-02)
+
+- The final Windows production source is identical to the build 45 Windows component validated on physical Windows x64. All five native entry points completed with exit code zero; 870 core assertions plus six civil-date checks passed. Both Full and Lite produced synthetic WPF fixtures (320 PNGs including normal previews); 1,029 physical files were checked against the expected hashes.
+- Coverage includes quota and token-accounting boundaries, independent privacy grants, reset notice and status tools, theme and window behavior, six resizable detail columns, card dates, safe placement, and full card-size rejection if the WorkArea cannot fit a card. The ordinary production packages are distinct from test/fixture binaries.
+- Full includes the .NET Desktop runtime; Lite is framework-dependent and requires the Microsoft .NET 10 Desktop Runtime x64. Edition-specific signed update manifest selection, PE preflight and Mark-of-the-Web remain in scope. The actual local Windows 1.4 settings were unchanged during isolated validation.
+- Artwork atlases have been compressed separately for this release while retaining verified grid/timing and visual/alpha quality tests. This is not a claim that the original and compressed pixel values are identical.
+
+This is a focused native regression and pre-release review, not a security guarantee. No Windows ARM64 physical-device release, no Authenticode signing, no claims about every display configuration or account. The optional online quota and personal history depend on individual authorization and official service responses. Token statistics are for reference only.
+
+## Historical verification
+
 2027-01-01 · Windows 0.9.0 development acceptance used as the basis for 1.0.0.
 
 - The official .NET SDK 10.0.405 for macOS ARM64 was downloaded using Microsoft's release metadata; the archive SHA-512 was verified. Toolchain installed in an isolated temporary directory, not globally.

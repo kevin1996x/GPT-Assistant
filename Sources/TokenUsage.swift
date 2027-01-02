@@ -28,6 +28,53 @@ struct TokenUsageCounts:Equatable {
     }
 }
 
+// Only a verified standalone Desktop session can map an outer turn to
+// a different local turn. Never infer the pair from a context or completion.
+struct DesktopTurnScope {
+    private struct Header:Decodable {
+        let type:String
+        let payload:Metadata
+        struct Metadata:Decodable {
+            let source,originator,thread_source,id,session_id:String?
+            let parent_thread_id,forked_from_id,parent_session_id,subagent,guardian_review:Marker?
+            struct Marker:Decodable {init(from decoder:Decoder)throws{}}
+        }
+    }
+    private(set) var desktop=false
+    private(set) var excluded=false
+    private var local:String?,outer:String?
+    private static func valid(_ value:String)->Bool {
+        !value.isEmpty && value.utf8.count<=256 && !value.contains(where:{$0.isWhitespace}) && value.rangeOfCharacter(from:.controlCharacters)==nil
+    }
+    mutating func classify(_ data:Data) {
+        guard let row=try? JSONDecoder().decode(Header.self,from:data),row.type=="session_meta" else{excluded=true;return}
+        let p=row.payload
+        let agent=p.thread_source=="agent_created_thread"
+        desktop=agent && (p.source=="vscode" || p.source=="root") && p.originator=="Codex Desktop"
+            && p.id==p.session_id && p.id.map(Self.valid)==true
+        if (agent && !desktop) || p.parent_thread_id != nil || p.parent_session_id != nil ||
+            p.forked_from_id != nil || p.subagent != nil || p.guardian_review != nil ||
+            [p.source,p.thread_source].contains(where:{$0?.lowercased().contains("subagent")==true || $0?.lowercased().contains("guardian")==true}) {
+            excluded=true
+        }
+    }
+    mutating func accepts(_ id:String?,_ root:String?,type:String,kind:String?)->Bool {
+        guard !excluded else{return false}
+        guard desktop else{return root==nil || root==id}
+        if type=="event_msg",kind=="task_started" {
+            guard local==nil,let id,Self.valid(id),let root,Self.valid(root) else{excluded=true;return false}
+            local=id;outer=root
+            return true
+        }
+        let ending=type=="event_msg" && (kind=="task_complete" || kind=="turn_aborted")
+        if local==nil {return false}
+        guard let local, id==nil || id==local, root==nil || root==outer,
+              !(ending || type=="turn_context") || id==local else{excluded=true;return false}
+        if ending {self.local=nil;outer=nil}
+        return true
+    }
+}
+
 private struct TokenUsageRow:Decodable {
     let type:String
     let timestamp:String?
@@ -95,8 +142,8 @@ struct GenerationTotals:Equatable {
         guard let estimate,estimate.valid else{incomplete=true;return}
         output+=Double(estimate.output);seconds+=estimate.end-estimate.start
     }
-    static func label(_ speed:Double,partial:Bool,short:Bool=false)->String {
-        let prefix=short ? (partial ? "均* ":"均 "):(partial ? "部分平均 ":"平均 ")
+    static func label(_ speed:Double,partial:Bool,short:Bool=false,card:Bool=false)->String {
+        let prefix=(short || card) ? (partial ? "均* ":"均 "):(partial ? "部分平均 ":"平均 ")
         let number=speed<0.5 ? "<1":"≈"+String(Int(speed.rounded()))
         return prefix+number+(short ? " /s":" tok/s")
     }
@@ -116,6 +163,7 @@ struct TokenTaskReport:Equatable {
     var timingKnown:Bool=true
     var conversationPartial=false
     var generation=GenerationTotals()
+    var efficiency:TokenEfficiencyObservation?=nil
     func duration(at now:Double)->Double? {
         let finish=end ?? now
         guard timingKnown,start.isFinite,finish.isFinite,finish>=start else{return nil}
@@ -128,6 +176,16 @@ struct TokenUsageTracker {
     // Valid tool output records can exceed 64 KiB. Their bodies are not fields
     // of TokenUsageRow and must never be decoded as strings or retained.
     static let readLimit=2*1024*1024
+    private let detailEnabled:Bool
+    private(set) var detailEvent:TokenDetailEvent?
+    private var detailTools:[String:Double]=[:]
+    private var seenDetailTools=Set<String>()
+    init(detailEnabled:Bool=false){self.detailEnabled=detailEnabled}
+    private mutating func recordDetail(_ stamp:Double,counts:TokenUsageCounts,delta:TokenUsageCounts){
+        guard detailEnabled,let sessionID,let turn else{return}
+        detailEvent=TokenDetailEvent(session:sessionID,turn:turn,stamp:stamp,cumulative:counts,delta:delta)
+    }
+    private var scope=DesktopTurnScope()
     private var previous:TokenUsageCounts?
     private var identifiedRoot=false,ignored=false,fresh=false,sawTurn=false
     private var turn:String?,model:String?,sessionID:String?
@@ -145,8 +203,10 @@ struct TokenUsageTracker {
     private static let toolOutputs:Set<String>=["function_call_output","custom_tool_call_output","mcp_tool_call_output","computer_call_output","local_shell_call_output"]
 
     mutating func inspectOrigin(_ line:Data,fullFileStart:Bool) {
-        guard let row=TokenUsageRow.decode(line),row.type=="session_meta",let source=row.payload.source else{return}
-        if source.subagent {ignored=true;current=nil}
+        guard let row=TokenUsageRow.decode(line),row.type=="session_meta" else{return}
+        scope.classify(line)
+        guard let source=row.payload.source else{return}
+        if source.subagent || scope.excluded {ignored=true;current=nil}
         if source.root {identifiedRoot=true;sessionID=usable((try? JSONDecoder().decode(SessionIdentity.self,from:line))?.payload.id);if fullFileStart,!sawTurn,previous==nil {fresh=true}}
     }
     private mutating func resetSegment(_ start:Double?){
@@ -160,6 +220,7 @@ struct TokenUsageTracker {
     mutating func invalidate(at stamp:Double,ending:Bool)->TokenTaskReport? {
         previous=nil;fresh=false;broken=true;resetSegment(nil)
         guard current != nil else{return nil}
+        current?.efficiency?.partial=true
         current?.partial=true;current?.timingKnown=false;current?.conversationTotal=nil;current?.phase = .unavailable;current?.estimate=nil;touch(stamp)
         if ending {let end=max(current!.start,stamp);current?.end=end;let ended=current;current=nil;turn=nil;model=nil;return ended}
         return current
@@ -180,6 +241,8 @@ struct TokenUsageTracker {
         sawTurn=true;fresh=false;turn=id;model=nil;broken=overlapping;resetSegment(nil)
         current=TokenTaskReport(key:UUID(),start:stamp,lastAt:stamp,end:nil,knownTotal:nil,partial:!baselineKnown || overlapping,
                                 phase:overlapping ? .unavailable:.calculating,estimate:nil,sessionID:sessionID,turnID:id,conversationTotal:nil,timingKnown:timingKnown && !overlapping)
+        detailTools.removeAll();seenDetailTools.removeAll()
+        if detailEnabled { current?.efficiency=TokenEfficiencyObservation(partial:!baselineKnown || overlapping || !timingKnown) }
         results.append(current!)
         return results
     }
@@ -191,6 +254,7 @@ struct TokenUsageTracker {
         } else {pause(stamp)}
     }
     mutating func ingest(_ data:Data,since:Double,now:Double,time:(String)->Double)->[TokenTaskReport] {
+        detailEvent=nil
         if ignored{return []}
         if data.count>Self.readLimit {
             // Bounded read lost a potentially significant event. Do not invent
@@ -214,9 +278,10 @@ struct TokenUsageTracker {
             return []
         }
         let id=usable(p.turn_id)
-        if let root=p.root_turn_id,let id=id,root != id {
+        if !scope.accepts(p.turn_id,p.root_turn_id,type:row.type,kind:p.type) {
             // These snapshots may be child activity. Explicitly exclude the
             // event; if it interrupts the current root scope, fail closed.
+            if scope.excluded || pendingTurn != nil {pendingTurn=nil;pendingModel=nil;previous=nil;fresh=false}
             if current != nil {markBroken(stamp);return [current!]}
             return []
         }
@@ -279,7 +344,10 @@ struct TokenUsageTracker {
             guard let delta=counts.delta(from:old) else{markBroken(stamp);return [current!]}
             if delta.total==0 {
                 // A repeated quota snapshot with stale or missing usage is not a zero observation.
-                if current?.knownTotal==nil,info.last_token_usage?.counts?.total==0 {current?.knownTotal=0}
+                if current?.knownTotal==nil,info.last_token_usage?.counts?.total==0 {
+                    current?.knownTotal=0
+                    recordDetail(stamp,counts:counts,delta:.zero)
+                }
                 return [current!]
             }
             // Even if timing is unavailable, accept a consistent observed
@@ -291,6 +359,7 @@ struct TokenUsageTracker {
             let subtotal=(current?.knownTotal ?? 0).addingReportingOverflow(delta.total)
             guard !subtotal.overflow else{markBroken(stamp);return [current!]}
             current?.knownTotal=subtotal.partialValue
+            recordDetail(stamp,counts:counts,delta:delta)
             // Newer Codex builds may report usage before the corresponding
             // assistant item. With a verified continuous, non-waiting model
             // segment, the usage-event boundary is a conservative estimate
@@ -324,6 +393,7 @@ struct TokenUsageTracker {
             if p.type=="task_complete" || p.type=="turn_aborted" {
                 guard id==turn else{return []}
                 if p.type=="turn_aborted" || invalidSegment {current?.generation.incomplete=true}
+                if !detailTools.isEmpty || p.type=="turn_aborted" {current?.efficiency?.partial=true}
                 current?.estimate=nil
                 touch(stamp);current?.end=stamp;current?.phase = .finished
                 let ended=current!;current=nil;self.turn=nil;model=nil;resetSegment(nil);return [ended]
@@ -355,6 +425,15 @@ struct TokenUsageTracker {
             let call=usable(p.call_id)
             if let call=call,toolCalls.contains(call) {return []}
             if terminal==nil || toolCalls.isEmpty {terminal=stamp}
+            if detailEnabled {
+                if let call {
+                    if !seenDetailTools.contains(call) {
+                        if seenDetailTools.count<256 {
+                            seenDetailTools.insert(call);detailTools[call]=stamp;current?.efficiency?.toolCount += 1
+                        } else {current?.efficiency?.partial=true}
+                    }
+                } else {current?.efficiency?.partial=true}
+            }
             if let call=call,toolCalls.count<64 {toolCalls.insert(call);tools.insert(call)}
             else {invalidSegment=true;awaitingToolSnapshot=true}
             if toolCalls.count>1 {invalidSegment=true}
@@ -365,6 +444,11 @@ struct TokenUsageTracker {
             pause(stamp);return [current!]
         }
         if Self.toolOutputs.contains(kind) {
+            if detailEnabled {
+                if let call=usable(p.call_id),let start=detailTools.removeValue(forKey:call),stamp>=start {
+                    current?.efficiency?.toolIntervals.append(TokenTimeSpan(start:start,end:stamp))
+                } else {current?.efficiency?.partial=true}
+            }
             completeTool(usable(p.call_id),stamp:stamp);return [current!]
         }
         if kind=="message",p.role=="assistant" {
@@ -445,7 +529,13 @@ struct TokenBatchSnapshot {
         return seconds<60 ? "\(seconds)秒":"\(seconds/60)分"+(seconds%60==0 ? "":"\(seconds%60)秒")
     }
     private var speedExplanation:String {
-        phaseLabel=="已完成" ? "有效阶段输出（含推理）÷各任务有效生成秒数之和，含请求开销，排除工具和等待。均* 表示部分平均。" : "速度为最近生成阶段估算。"
+        phaseLabel=="已完成" ? "有效阶段输出（含推理）÷各任务有效生成秒数之和，含请求开销，排除工具和等待。均* 表示部分平均：只有有效生成区间计入平均速度。" : "速度为最近生成阶段估算。"
+    }
+    func cardMetric(_ metric:TaskMetric,short:Bool=false)->String {
+        if metric == .speed,phaseLabel=="已完成",let aggregateRate {
+            return GenerationTotals.label(aggregateRate,partial:ratePartial,card:true)
+        }
+        return metricText(metric,short:short)
     }
     func metricText(_ metric:TaskMetric,short:Bool=false)->String {
         switch metric {

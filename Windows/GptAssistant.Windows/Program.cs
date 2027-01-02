@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -59,27 +60,40 @@ internal sealed partial class AppController : IDisposable
         _historyWindow?.RefreshAccountDetails();
     }
     private bool CreditStatistics => _settings.EffectiveStatistics.ResetCredits;
-    private bool AnyStatistics => DailyStatistics || PlusStatistics || CreditStatistics || _settings.Statistics.BillingDate;
+    private bool AnyStatistics => DailyStatistics || PlusStatistics || PlusWindowEnabled || CreditStatistics || _settings.Statistics.BillingDate;
     private void SetStatistics(StatisticsOptions next)
     {
         var previous = _settings.Statistics;
         var candidate = _settings with { Statistics = next };
-        if (!candidate.Save()) { Notify("无法保存统计设置，保留原设置"); return; }
+        if (!candidate.Save())
+        {
+            next=previous.RevocationsOnly(next);
+            if(next==previous){Notify("无法保存统计设置，未开启新权限");return;}
+            candidate=_settings with {Statistics=next};
+            Notify("相关统计已在本次运行立即关闭，但未能保存；重启后请检查设置");
+        }
         _settings = candidate;
         if(previous.DailyTokens!=next.DailyTokens||previous.PlusExhaustions!=next.PlusExhaustions||
-            previous.ResetCredits!=next.ResetCredits||previous.BillingDate!=next.BillingDate)CloseTokenHistory();
+            previous.ResetCredits!=next.ResetCredits||previous.BillingDate!=next.BillingDate||previous.PlusWindowUsage!=next.PlusWindowUsage)CloseTokenHistory();
 
         if (!next.ResetCredits) _resetCredits=null;
+        if(!PlusWindowEnabled)CancelPlusWindow();
+        if(!DetailsEnabled)CloseTokenDetails();
         if (!next.PlusExhaustions){_plusAccountKey=null;_plusCheckedAt=null;}
         if (!next.BillingDate) _billingWindow?.Close();
+        ConfigureResetNotices();
         BuildMenus(); RefreshCard();
     }
     private (string Label, bool Selected, bool Available, Action Toggle)[] StatisticsMenu() =>
         new[] {
             ("Token 消耗图", _settings.Statistics.DailyTokens, _settings.Privacy.Sessions,
                 (Action)(()=>SetStatistics(_settings.Statistics with {DailyTokens=!_settings.Statistics.DailyTokens}))),
-            ("Plus 5小时触底记录", _settings.Statistics.PlusExhaustions, _settings.Privacy.Online,
+            (StatisticsLabels.PlusCount, _settings.Statistics.PlusExhaustions, _settings.Privacy.Online,
                 (Action)(()=>SetStatistics(_settings.Statistics with {PlusExhaustions=!_settings.Statistics.PlusExhaustions}))),
+            (StatisticsLabels.PlusUsage, _settings.Statistics.PlusWindowUsage, _settings.Privacy.Online && _settings.Privacy.Sessions,
+                (Action)(()=>SetStatistics(_settings.Statistics with {PlusWindowUsage=!_settings.Statistics.PlusWindowUsage}))),
+            ("Token 详情统计", _settings.Statistics.TokenDetails, _settings.Privacy.Sessions,
+                (Action)(()=>SetStatistics(_settings.Statistics with {TokenDetails=!_settings.Statistics.TokenDetails}))),
             ("可用重置次数", _settings.Statistics.ResetCredits, _settings.Privacy.Online,
                 (Action)(()=>SetStatistics(_settings.Statistics with {ResetCredits=!_settings.Statistics.ResetCredits}))),
             ("手动订阅日期", _settings.Statistics.BillingDate, true,
@@ -90,13 +104,30 @@ internal sealed partial class AppController : IDisposable
         if(_settings.CardDisplay==next)return;
         var previous=_settings.EffectiveCardDisplay.Collection();
         var candidate=_settings with {TaskCard=next,Statistics=_settings.Statistics with {TaskTokens=next.Speed}};
-        if(!candidate.Save()){Notify("无法保存用量卡显示设置，保留原设置");return;}
+        if(!candidate.Save()){
+            var oldDisplay=_settings.CardDisplay;
+            next=new(oldDisplay.Speed&&next.Speed,oldDisplay.Current&&next.Current,oldDisplay.Conversation&&next.Conversation,oldDisplay.Duration&&next.Duration);
+            if(next==oldDisplay){Notify("无法保存用量卡设置，未开启新指标");return;}
+            candidate=_settings with {TaskCard=next,Statistics=_settings.Statistics with {TaskTokens=next.Speed}};
+            Notify("相关用量卡指标已在本次关闭，但未能保存；重启后请检查设置");
+        }
         _settings=candidate;
         if(previous!=_settings.EffectiveCardDisplay.Collection())
         {
             ConfigureSessions(resetHistory:false);
             if(!Following)ConfigureRunMode();
         }
+        BuildMenus();RefreshCard();
+        if(_card.IsVisible)PositionCard();
+    }
+    private void ToggleCardBillingDate()
+    {
+        bool enabled=!_settings.ShowBillingDateOnCard;
+        var candidate=_settings with {ShowBillingDateOnCard=enabled};
+        bool saved=candidate.Save();
+        if(!saved&&enabled){Notify("无法保存套餐日期显示设置");return;}
+        _settings=candidate;
+        if(!saved)Notify("套餐日期已在本次运行隐藏，但未能保存；重启后请检查设置");
         BuildMenus();RefreshCard();
         if(_card.IsVisible)PositionCard();
     }
@@ -128,7 +159,8 @@ internal sealed partial class AppController : IDisposable
     private DateTimeOffset _resetCreditsRead;
     private QuotaScheduler _quota = new();
     private QuotaSnapshot? _snapshot;
-    private CancellationTokenSource _online = new();
+    private CliAccess _online = new();
+    private bool _selectingCli;
     private int _sessionGeneration, _onlineGeneration, _calibrationGeneration;
     private TimeSpan _hideAt;
     private TimeSpan _lastDisplay = TimeSpan.FromSeconds(-1);
@@ -136,7 +168,7 @@ internal sealed partial class AppController : IDisposable
     private DateTimeOffset _poseStarted = DateTimeOffset.MinValue;
     private int _lastPoseRow = -1;
     private bool _disposed, _calibrating, _useNative;
-    private readonly ModalInteraction _modal = new();
+    private readonly ModalInteraction _modal = new(ToolPanelWindow.SuspendForModal);
     private bool MenuOpen => _modal.Active || _tray.ContextMenuStrip?.Visible == true ||
         _card.ContextMenu?.IsOpen == true || _floating.ContextMenu?.IsOpen == true || _calibrating;
     private bool FloatingVisible => !_useNative && _settings.Floating;
@@ -167,11 +199,13 @@ internal sealed partial class AppController : IDisposable
         ConfigureMouse();
         _pulse.Start();
         ConfigureReleaseFeatures();
+        ConfigureResetNotices();
+        ConfigureOfficialStatus();
     }
 
     private void ShowAbout()
     {
-        _modal.Run(()=>MessageBox.Show("版本 "+CurrentVersion+"\n独立 Codex 桌宠助手，非 OpenAI 官方项目。","关于 RemiMate",MessageBoxButton.OK,MessageBoxImage.Information),ExtendVisibleCard);
+        _modal.Run(()=>MessageBox.Show("版本 "+CurrentVersion+"\n"+AppEdition.Label+"\n独立 Codex 桌宠助手，非 OpenAI 官方项目。","关于 RemiMate",MessageBoxButton.OK,MessageBoxImage.Information),ExtendVisibleCard);
     }
 
     private void Persist()
@@ -225,201 +259,103 @@ internal sealed partial class AppController : IDisposable
         if (_card.IsVisible) RefreshCard();
     }
 
+    private sealed record MenuChoice(string Label, Action? Action=null,bool Check=false,bool Selected=false,bool Enabled=true,IReadOnlyList<MenuChoice>? Children=null);
+    internal static readonly string[] MenuSections=["外观与桌宠","用量卡","统计与套餐","服务与工具","数据与隐私","运行与更新"];
+
+    private IReadOnlyList<MenuChoice> SettingsChoices()
+    {
+        MenuChoice Item(string label,Action action,bool check=false,bool selected=false,bool enabled=true)=>new(label,action,check,selected,enabled);
+        MenuChoice Group(string label,IEnumerable<MenuChoice> children)=>new(label,Children:children.ToArray());
+        var appearance=new List<MenuChoice>{
+            Item("显示独立浮动桌宠",ToggleFloating,true,FloatingVisible),
+            Group("匹配桌宠",new[]{Item(Profiles.All[0].Name,()=>SelectProfile("remielle"),true,_settings.Profile=="remielle"),
+                Group("小白",Profiles.All.Skip(1).Select(character=>Item(character.Name,()=>SelectProfile(character.Id),true,_settings.Profile==character.Id)))}),
+            Group("外观主题",new[]{("system","跟随系统"),("light","浅色"),("dark","深色")}.Select(t=>Item(t.Item2,()=>SelectTheme(t.Item1),true,_settings.Theme==t.Item1))),
+            Group("高级：原生桌宠",new[]{
+                Item("校准已验证 Codex 桌宠（4 秒后取鼠标位置）",BeginCalibration,enabled:!_calibrating),
+                Item("清除原生桌宠校准",ClearTarget,enabled:_target is not null),
+                Group("原生校准大小",new[]{72,96,112,144,180,224}.Select(size=>Item(size+" DIP",()=>{_petSize=size;ClearTarget();BeginCalibration();},true,_petSize==size)))
+            })
+        };
+        var intervals=TimerIntervals.Select(minutes=>Item(minutes+" 分钟",()=>SetInterval(minutes),true,_settings.CardTriggers.IntervalMinutes==minutes)).ToList();
+        intervals.Add(Item("自定义… ("+_settings.CardTriggers.IntervalMinutes+" 分钟)",SetCustomInterval,true,!TimerIntervals.Contains(_settings.CardTriggers.IntervalMinutes)));
+        var card=new List<MenuChoice>{
+            Item("显示 / 刷新用量卡",()=>TriggerCard(CardTrigger.Explicit)),
+            Group("用量卡显示",CardDisplayMenu().Select(option=>Item(option.Label,option.Toggle,true,option.Selected,_settings.Privacy.Sessions||option.Selected))
+                .Append(Item("套餐日期",ToggleCardBillingDate,true,_settings.ShowBillingDateOnCard))),
+            Group("用量卡弹出方式",new[]{
+                Item("任务完成时",()=>SetCardTriggers(_settings.CardTriggers with {Completion=!_settings.CardTriggers.Completion}),true,_settings.CardTriggers.Completion),
+                Item("点击桌宠时",TogglePetClick,true,PetClickEnabled),
+                Item("按时间间隔",()=>SetCardTriggers(_settings.CardTriggers with {Timed=!_settings.CardTriggers.Timed}),true,_settings.CardTriggers.Timed),
+                Group("定时间隔",intervals)
+            }),
+            Item("关闭用量卡",()=>_card.Hide())
+        };
+        if(TaskStatistics)
+        {
+            var batch=_tokenBatch.At(DateTimeOffset.Now);
+            var tasks=batch.Tasks.Select((task,i)=>Item(TokenBatch.DisplayTask(task,i,_settings.EffectiveCardDisplay,DateTimeOffset.Now),()=>{},enabled:false)).ToList();
+            if(tasks.Count==0)tasks.Add(Item("暂无可信任务记录",()=>{},enabled:false));
+            card.Add(Group("本次任务详情",tasks));
+        }
+        var statistics=new List<MenuChoice>{Item("统计",OpenTokenHistory,enabled:AnyStatistics),Item("Token 详情…",OpenTokenDetails,enabled:DetailsEnabled)};
+        if(_settings.Statistics.BillingDate)statistics.Add(Item("订阅日期…",OpenBillingDate));
+        statistics.AddRange(StatisticsMenu().Select(option=>Item(option.Label,option.Toggle,true,option.Selected,option.Available||option.Selected)));
+        if(_settings.Statistics.PlusExhaustions)statistics.Add(Item("清除本机触底统计…",ClearPlusHistory));
+        if(_settings.Statistics.PlusWindowUsage)statistics.Add(Item("清除本机触底用量记录…",ClearPlusWindow));
+        var services=new List<MenuChoice>{
+            Item("检测出口 IP…",OpenIPCheck),
+            Item("OpenAI 服务状态…",OpenOfficialStatus),
+            Item("OpenAI 服务状态提醒",ToggleOfficialStatus,true,_settings.OpenAIStatusReminders)
+        };
+        services.Add(Item("特殊额度重置公告…",OpenResetNotice));
+        services.Add(Item("特殊额度重置公告提醒",ToggleResetNotices,true,_settings.Statistics.ResetNotices));
+        var privacy=new[]{
+            Item("本地会话日志",ToggleSessions,true,_settings.Privacy.Sessions),
+            Item("在线只读额度",ToggleOnline,true,_settings.Privacy.Online),
+            Item("消息避让（屏幕检测）",ToggleScreen,true,_settings.Privacy.Screen),
+            Item("选择签名 Codex CLI",SelectCli),
+            Item("重置公告查询授权",ToggleManualNoticeConsent,true,_settings.EffectiveResetNoticeQuery)
+        };
+        var running=new[]{
+            Group("运行方式",new[]{Item("随 Codex 运行",()=>SelectRunMode(RunMode.FollowCodex),true,Following),
+                Item("独立运行",()=>SelectRunMode(RunMode.Independent),true,!Following)}),
+            Item("登录时启动（仅当前用户）",ToggleStartup,true,StartupPreference.Enabled()),
+            Item(UpdateMenuLabel(),()=>CheckUpdate(true),enabled:_downloadRequest is null),
+            Item("自动检查更新",ToggleAutomaticUpdates,true,_settings.AutoCheckUpdates)
+        };
+        return new[]{Group(MenuSections[0],appearance),Group(MenuSections[1],card),Group(MenuSections[2],statistics),
+            Group(MenuSections[3],services),Group(MenuSections[4],privacy),Group(MenuSections[5],running),
+            Item("关于 RemiMate",ShowAbout),Item("退出 RemiMate",()=>_app.Shutdown())};
+    }
     private void BuildMenus()
     {
-        var old = _tray.ContextMenuStrip;
-        var menu = new Forms.ContextMenuStrip();
-        void Add(string title, Action action, bool check = false, bool checkedValue = false, bool enabled = true, Forms.ToolStripMenuItem? group = null)
+        var choices=SettingsChoices();
+        var old=_tray.ContextMenuStrip;var menu=new Forms.ContextMenuStrip();
+        Forms.ToolStripMenuItem Create(MenuChoice choice)
         {
-            var item = new Forms.ToolStripMenuItem(title) { Checked = check && checkedValue, Enabled = enabled };
-            item.Click += (_, _) => _app.Dispatcher.BeginInvoke(action);
-            (group?.DropDownItems ?? menu.Items).Add(item);
+            var item=new Forms.ToolStripMenuItem(choice.Label){Checked=choice.Check&&choice.Selected,Enabled=choice.Enabled};
+            if(choice.Children!=null)foreach(var child in choice.Children)item.DropDownItems.Add(Create(child));
+            else if(choice.Action is {} action)item.Click+=(_,_)=>_app.Dispatcher.BeginInvoke(action);
+            return item;
         }
-        Add("显示用量卡", () => TriggerCard(CardTrigger.Explicit));
-        Add("统计", OpenTokenHistory, enabled:AnyStatistics);
-        if(_settings.Statistics.BillingDate)Add("订阅日期…", OpenBillingDate);
-        var cardDisplay=new Forms.ToolStripMenuItem("用量卡显示");
-        foreach(var option in CardDisplayMenu())Add(option.Label,option.Toggle,true,option.Selected,_settings.Privacy.Sessions||option.Selected,cardDisplay);
-        menu.Items.Add(cardDisplay);
-        var statistics=new Forms.ToolStripMenuItem("统计与套餐 / 提醒");
-        foreach(var option in StatisticsMenu())Add(option.Label,option.Toggle,true,option.Selected,option.Available||option.Selected,statistics);
-        if(_settings.Statistics.PlusExhaustions)Add("清除本机触底统计…",ClearPlusHistory,group:statistics);
-        menu.Items.Add(statistics);
-        if(TaskStatistics)
-        {
-            var batch=_tokenBatch.At(DateTimeOffset.Now);
-            var detail=new Forms.ToolStripMenuItem("本次任务详情");
-            foreach(var entry in batch.Tasks.Select((task,i)=>TokenBatch.DisplayTask(task,i,_settings.EffectiveCardDisplay,DateTimeOffset.Now)))
-                Add(entry,()=>{},enabled:false,group:detail);
-            if(detail.DropDownItems.Count==0)Add("暂无可信任务记录",()=>{},enabled:false,group:detail);
-            menu.Items.Add(detail);
-        }
-        var triggers=new Forms.ToolStripMenuItem("用量卡弹出方式");
-        void TriggerOption(string label,Action action,bool check)
-        {
-            var item=new Forms.ToolStripMenuItem(label) { Checked=check };
-            item.Click+=(_,_)=>_app.Dispatcher.BeginInvoke(action);
-            triggers.DropDownItems.Add(item);
-        }
-        TriggerOption("任务完成时", ()=>SetCardTriggers(_settings.CardTriggers with { Completion=!_settings.CardTriggers.Completion }),_settings.CardTriggers.Completion);
-        TriggerOption("点击桌宠时", TogglePetClick, PetClickEnabled);
-        TriggerOption("按时间间隔", ()=>SetCardTriggers(_settings.CardTriggers with { Timed=!_settings.CardTriggers.Timed }),_settings.CardTriggers.Timed);
-        var intervals=new Forms.ToolStripMenuItem("定时间隔");
-        foreach(int minutes in TimerIntervals)
-        {
-            var option=new Forms.ToolStripMenuItem(minutes+" 分钟") { Checked=_settings.CardTriggers.IntervalMinutes==minutes };
-            option.Click+=(_,_)=>_app.Dispatcher.BeginInvoke(new Action(()=>SetInterval(minutes)));
-            intervals.DropDownItems.Add(option);
-        }
-        var custom=new Forms.ToolStripMenuItem("自定义… ("+_settings.CardTriggers.IntervalMinutes+" 分钟)") { Checked=!TimerIntervals.Contains(_settings.CardTriggers.IntervalMinutes) };
-        custom.Click+=(_,_)=>_app.Dispatcher.BeginInvoke(new Action(SetCustomInterval));
-        intervals.DropDownItems.Add(custom);triggers.DropDownItems.Add(intervals);menu.Items.Add(triggers);
+        foreach(var choice in choices){if(choice.Label=="关于 RemiMate")menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add(Create(choice));}
         menu.Closed+=(_,_)=>_app.Dispatcher.BeginInvoke(new Action(ExtendVisibleCard));
-        Add("显示独立浮动桌宠", ToggleFloating, true, FloatingVisible);
-        var match = new Forms.ToolStripMenuItem("匹配桌宠");
-        var white = new Forms.ToolStripMenuItem("小白") { Checked = _settings.Profile != "remielle" };
-        foreach (var character in Profiles.All)
-        {
-            var item = new Forms.ToolStripMenuItem(character.Name) { Checked = _settings.Profile == character.Id };
-            var id = character.Id;
-            item.Click += (_, _) => _app.Dispatcher.BeginInvoke(new Action(() => SelectProfile(id)));
-            (id == "remielle" ? match : white).DropDownItems.Add(item);
-        }
-        match.DropDownItems.Add(white);
-        menu.Items.Add(match);
-        var theme = new Forms.ToolStripMenuItem("外观主题");
-        foreach (var option in new[] { ("system","跟随系统"), ("light","浅色"), ("dark","深色") })
-        {
-            var id = option.Item1;
-            var item = new Forms.ToolStripMenuItem(option.Item2) { Checked = _settings.Theme == id };
-            item.Click += (_, _) => _app.Dispatcher.BeginInvoke(new Action(() => SelectTheme(id)));
-            theme.DropDownItems.Add(item);
-        }
-        menu.Items.Add(theme);
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        var data = new Forms.ToolStripMenuItem("用量数据与授权");
-        Add("本地会话日志", ToggleSessions, true, _settings.Privacy.Sessions, group: data);
-        Add("在线只读额度", ToggleOnline, true, _settings.Privacy.Online, group: data);
-        Add("消息避让（屏幕检测）", ToggleScreen, true, _settings.Privacy.Screen, group: data);
-        Add("选择签名 Codex CLI", SelectCli, group: data);
-        menu.Items.Add(data);
-        var advanced = new Forms.ToolStripMenuItem("高级：原生桌宠");
-        Add("校准已验证 Codex 桌宠（4 秒后取鼠标位置）", BeginCalibration, enabled: !_calibrating, group: advanced);
-        Add("清除原生桌宠校准", ClearTarget, enabled: _target is not null, group: advanced);
-        var sizing = new Forms.ToolStripMenuItem("原生校准大小");
-        foreach (int size in new[] { 72, 96, 112, 144, 180, 224 })
-        {
-            var item = new Forms.ToolStripMenuItem(size + " DIP") { Checked = _petSize == size };
-            item.Click += (_, _) => _app.Dispatcher.BeginInvoke(new Action(() => { _petSize = size; ClearTarget(); BeginCalibration(); }));
-            sizing.DropDownItems.Add(item);
-        }
-        advanced.DropDownItems.Add(sizing);
-        menu.Items.Add(advanced);
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        var running=new Forms.ToolStripMenuItem("运行方式");
-        Add("随 Codex 运行",()=>SelectRunMode(RunMode.FollowCodex),true,Following,group:running);
-        Add("独立运行",()=>SelectRunMode(RunMode.Independent),true,!Following,group:running);
-        menu.Items.Add(running);
-        var updates=new Forms.ToolStripMenuItem("软件更新");
-        Add(UpdateMenuLabel(),()=>CheckUpdate(true),group:updates,enabled:_downloadRequest is null);
-        Add("自动检查更新",ToggleAutomaticUpdates,true,_settings.AutoCheckUpdates,group:updates);
-        menu.Items.Add(updates);
-        Add("关于 RemiMate", ShowAbout);
-        Add("登录时启动（仅当前用户）", ToggleStartup, true, StartupPreference.Enabled());
-        Add("退出 RemiMate", () => _app.Shutdown());
-        _tray.ContextMenuStrip = menu;
-        old?.Dispose();
-        BuildCardMenu(_card);
-        BuildCardMenu(_floating);
+        _tray.ContextMenuStrip=menu;old?.Dispose();
+        BuildCardMenu(_card,choices);BuildCardMenu(_floating,choices);
     }
-
-    private void BuildCardMenu(FrameworkElement element)
+    private void BuildCardMenu(FrameworkElement element,IReadOnlyList<MenuChoice> choices)
     {
-        var menu = new ContextMenu();
-        void Add(string label, Action action, bool check = false, bool checkValue = false, MenuItem? group = null, bool enabled = true)
+        var menu=new ContextMenu();
+        MenuItem Create(MenuChoice choice)
         {
-            var item = new MenuItem { Header = label, IsCheckable = check, IsChecked = checkValue, IsEnabled = enabled };
-            item.Click += (_, _) => action();
-            (group?.Items ?? menu.Items).Add(item);
+            var item=new MenuItem{Header=choice.Label,IsCheckable=choice.Check,IsChecked=choice.Selected,IsEnabled=choice.Enabled};
+            if(choice.Children!=null)foreach(var child in choice.Children)item.Items.Add(Create(child));
+            else if(choice.Action is {} action)item.Click+=(_,_)=>action();
+            return item;
         }
-        Add("显示/刷新额度卡", () => TriggerCard(CardTrigger.Explicit));
-        Add("统计", OpenTokenHistory, enabled:AnyStatistics);
-        if(_settings.Statistics.BillingDate)Add("订阅日期…", OpenBillingDate);
-        var cardDisplay=new MenuItem {Header="用量卡显示"};
-        foreach(var option in CardDisplayMenu())Add(option.Label,option.Toggle,true,option.Selected,cardDisplay,enabled:_settings.Privacy.Sessions||option.Selected);
-        menu.Items.Add(cardDisplay);
-        var statistics=new MenuItem {Header="统计与套餐 / 提醒"};
-        foreach(var option in StatisticsMenu())Add(option.Label,option.Toggle,true,option.Selected,statistics,enabled:option.Available||option.Selected);
-        if(_settings.Statistics.PlusExhaustions)Add("清除本机触底统计…",ClearPlusHistory,group:statistics);
-        menu.Items.Add(statistics);
-        if(TaskStatistics)
-        {
-            var batch=_tokenBatch.At(DateTimeOffset.Now);
-            var detail=new MenuItem {Header="本次任务详情"};
-            foreach(var entry in batch.Tasks.Select((task,i)=>TokenBatch.DisplayTask(task,i,_settings.EffectiveCardDisplay,DateTimeOffset.Now)))
-                Add(entry,()=>{},enabled:false,group:detail);
-            if(detail.Items.Count==0)Add("暂无可信任务记录",()=>{},enabled:false,group:detail);
-            menu.Items.Add(detail);
-        }
-        var triggers=new MenuItem { Header="用量卡弹出方式" };
-        void TriggerOption(string label,Action action,bool check)
-        {
-            var item=new MenuItem { Header=label, IsCheckable=true, IsChecked=check };
-            item.Click+=(_,_)=>action();triggers.Items.Add(item);
-        }
-        TriggerOption("任务完成时", ()=>SetCardTriggers(_settings.CardTriggers with { Completion=!_settings.CardTriggers.Completion }),_settings.CardTriggers.Completion);
-        TriggerOption("点击桌宠时", TogglePetClick, PetClickEnabled);
-        TriggerOption("按时间间隔", ()=>SetCardTriggers(_settings.CardTriggers with { Timed=!_settings.CardTriggers.Timed }),_settings.CardTriggers.Timed);
-        var intervals=new MenuItem { Header="定时间隔" };
-        foreach(int minutes in TimerIntervals)
-        {
-            var option=new MenuItem { Header=minutes+" 分钟", IsCheckable=true, IsChecked=_settings.CardTriggers.IntervalMinutes==minutes };
-            option.Click+=(_,_)=>SetInterval(minutes);intervals.Items.Add(option);
-        }
-        var custom=new MenuItem { Header="自定义… ("+_settings.CardTriggers.IntervalMinutes+" 分钟)", IsCheckable=true, IsChecked=!TimerIntervals.Contains(_settings.CardTriggers.IntervalMinutes) };
-        custom.Click+=(_,_)=>SetCustomInterval();intervals.Items.Add(custom);triggers.Items.Add(intervals);menu.Items.Add(triggers);
-        menu.Closed+=(_,_)=>ExtendVisibleCard();
-        Add("独立浮动桌宠", ToggleFloating, true, FloatingVisible);
-        var profiles = new MenuItem { Header = "匹配桌宠" };
-        var white = new MenuItem { Header = "小白" };
-        foreach (var character in Profiles.All)
-        {
-            var id = character.Id;
-            var item = new MenuItem { Header = character.Name, IsCheckable = true, IsChecked = _settings.Profile == id };
-            item.Click += (_, _) => SelectProfile(id); (id == "remielle" ? profiles : white).Items.Add(item);
-        }
-        profiles.Items.Add(white);
-        menu.Items.Add(profiles);
-        var themes = new MenuItem { Header = "外观" };
-        foreach (var option in new[] { ("system","跟随系统"), ("light","浅色"), ("dark","深色") })
-        {
-            var id = option.Item1;
-            var item = new MenuItem { Header = option.Item2, IsCheckable = true, IsChecked = _settings.Theme == id };
-            item.Click += (_, _) => SelectTheme(id); themes.Items.Add(item);
-        }
-        menu.Items.Add(themes);
-        menu.Items.Add(new Separator());
-        var data = new MenuItem { Header = "用量数据与授权" };
-        Add("本地会话日志", ToggleSessions, true, _settings.Privacy.Sessions, group: data);
-        Add("在线只读额度", ToggleOnline, true, _settings.Privacy.Online, group: data);
-        Add("消息避让（屏幕检测）", ToggleScreen, true, _settings.Privacy.Screen, group: data);
-        Add("选择签名 Codex CLI", SelectCli, group: data);
-        menu.Items.Add(data);
-        var advanced = new MenuItem { Header = "高级：原生桌宠" };
-        Add("清除原生桌宠校准", ClearTarget, group: advanced, enabled: _target is not null);
-        menu.Items.Add(advanced);
-        var running=new MenuItem { Header="运行方式" };
-        Add("随 Codex 运行",()=>SelectRunMode(RunMode.FollowCodex),true,Following,group:running);
-        Add("独立运行",()=>SelectRunMode(RunMode.Independent),true,!Following,group:running);
-        menu.Items.Add(running);
-        var updates=new MenuItem { Header="软件更新" };
-        Add(UpdateMenuLabel(),()=>CheckUpdate(true),group:updates,enabled:_downloadRequest is null);
-        Add("自动检查更新",ToggleAutomaticUpdates,true,_settings.AutoCheckUpdates,group:updates);
-        menu.Items.Add(updates);
-        Add("关于 RemiMate", ShowAbout);
-        Add("关闭用量卡", () => _card.Hide());
-        Add("退出", () => _app.Shutdown());
-        element.ContextMenu = menu;
+        foreach(var choice in choices){if(choice.Label=="关于 RemiMate")menu.Items.Add(new Separator());menu.Items.Add(Create(choice));}
+        menu.Closed+=(_,_)=>ExtendVisibleCard();element.ContextMenu=menu;
     }
 
     private void SelectProfile(string profile)
@@ -434,8 +370,10 @@ internal sealed partial class AppController : IDisposable
     private void RethemeOptionalPanels()
     {
         _historyWindow?.UpdateTheme(_settings.Theme,_settings.Profile);
-        foreach(var window in new Window?[]{_billingWindow})
+        _detailWindow?.UpdateTheme(_settings.Theme,_settings.Profile);
+        foreach(var window in new Window?[]{_billingWindow,_ipWindow,_noticeWindow,_officialWindow})
             if(window!=null)PanelColors.Retheme(window,_settings.Theme,_settings.Profile);
+        _refreshNotice?.Invoke();_refreshOfficial?.Invoke();
     }
 
     private void LoadArt()
@@ -509,6 +447,7 @@ internal sealed partial class AppController : IDisposable
         bool enabled = !_settings.Privacy.Sessions;
         if (enabled && !Confirm("开启后，只读取本机 Codex sessions 目录中有界日志片段，用于任务状态、自动任务动作、历史额度；可另行开启本机 Token 统计。日志可能含正文；本助手不保留或上传正文。历史数据可能并非当前账号。是否授权？")) return;
         _settings = _settings with { Privacy = _settings.Privacy with { Sessions = enabled } };
+        if(!enabled){CancelPlusWindow();CloseTokenDetails();}
         ConfigureSessions(); if(!Following) ConfigureRunMode(); Persist();BuildMenus();
     }
 
@@ -568,7 +507,8 @@ internal sealed partial class AppController : IDisposable
         if(date is {IsValid:false} || !_settings.Statistics.BillingDate)return false;
         var candidate=_settings with {BillingDate=date};
         if(candidate.Save()){
-            _settings=candidate;_historyWindow?.UpdateBillingDate(date);_billingWindow?.UpdateBillingDate(date);return true;
+            _settings=candidate;_historyWindow?.UpdateBillingDate(date);_billingWindow?.UpdateBillingDate(date);
+            RefreshCard();if(_card.IsVisible)PositionCard();return true;
         }
         Notify("订阅日期未保存；原设置保持不变");return false;
     }
@@ -577,15 +517,23 @@ internal sealed partial class AppController : IDisposable
     // raises windows. Retain the existing panel and its viewport/selection/data.
     internal static void RaiseExistingPanel(Window window)
     {
+        if(ToolPanelWindow.ModalActive && window is ToolPanelWindow)return;
         if(!window.IsEnabled)return;
         var handle=new System.Windows.Interop.WindowInteropHelper(window).Handle;
         if(handle!=IntPtr.Zero&&!Native.IsWindowEnabled(handle))return; // a modal owner is disabled
         if(window.WindowState==WindowState.Minimized)window.WindowState=WindowState.Normal;
         if(!window.IsVisible)return;
         if(window.Activate())return;
-        // WPF activation can be refused after a native tray menu. A transient
-        // z-order raise places the panel above normal windows, but never leaves
-        // it permanently topmost. Do not raise disabled/modal windows.
+        // A topmost utility may be behind another topmost window. If native
+        // activation is refused after a tray menu, move it to the front of its
+        // existing layer without changing geometry or requesting focus.
+        if(window is ToolPanelWindow&&window.Topmost&&handle!=IntPtr.Zero)
+        {
+            const uint NoSize=0x0001,NoMove=0x0002;
+            Native.SetWindowPos(handle,Native.Topmost,0,0,0,0,NoSize|NoMove|Native.SwpNoActivate|Native.SwpNoOwnerZOrder);
+            return;
+        }
+        // Preserve the non-utility window's existing layer.
         bool original=window.Topmost;
         try
         {
@@ -619,7 +567,8 @@ internal sealed partial class AppController : IDisposable
             if(_disposed||cancellation.IsCancellationRequested||!ReferenceEquals(_historyRead,cancellation)||local!=DailyStatistics)return;
             var window=new TokenHistoryWindow(history,
                 PlusStatistics ? ReadPlusSummary : null,
-                _settings.BillingDate,_settings.Statistics.BillingDate?SaveBillingDate:null,CreditStatistics?ResetCreditsNow:null, _settings.Theme, _settings.Profile, local, _settings.TokenChart, SaveChartOptions, ()=>PlusVisible, _settings.PlusAverageDays, SaveAverageDays);
+                _settings.BillingDate,_settings.Statistics.BillingDate?SaveBillingDate:null,CreditStatistics?ResetCreditsNow:null, _settings.Theme, _settings.Profile, local, _settings.TokenChart, SaveChartOptions, ()=>PlusVisible, _settings.PlusAverageDays, SaveAverageDays,
+                PlusWindowEnabled?ReadPlusWindowSummary:null,()=>PlusWindowVisible);
             _historyWindow=window;window.Closed+=(_,_)=>{if(ReferenceEquals(_historyWindow,window))_historyWindow=null;};
             window.Show();
         }
@@ -643,8 +592,9 @@ internal sealed partial class AppController : IDisposable
     private void ToggleOnline()
     {
         bool enabled = !_settings.Privacy.Online;
-        if (enabled && !Confirm("仅通过你选择并经过 Windows 签名核验的官方 Codex CLI 执行 account/rateLimits/read 只读请求。需要联网，不直接读取令牌或发送 AI 任务。可随时关闭并终止请求。是否授权？")) return;
+        if (enabled && !Confirm("仅通过你选择并经过 Windows 签名核验的官方 Codex CLI 执行 account/rateLimits/read 只读请求。若已授权的官方 Store 版升级导致旧路径失效，会重新核验同一官方安装来源并在成功查询后恢复路径；其他路径不会自动切换。需要联网，不直接读取令牌或发送 AI 任务。可随时关闭并终止请求。是否授权？")) return;
         if (enabled && string.IsNullOrWhiteSpace(_settings.CodexCli) && !SelectCliPath(preferInstalled: true)) return;
+        _online.Revoke();
         _settings = _settings with { Privacy = _settings.Privacy with { Online = enabled } };
         ResetOnline();
         Persist();
@@ -654,7 +604,7 @@ internal sealed partial class AppController : IDisposable
     private bool SelectCliPath(bool preferInstalled = false)
     {
         if (preferInstalled && PublisherTrust.FindVerifiedStoreCli() is string installed &&
-            Confirm("已检测到 Microsoft Store 安装的官方 Codex，签名已验证。是否使用此 CLI 进行之前授权的只读额度查询？"))
+            Confirm("已检测到 Microsoft Store 安装的官方 Codex，签名已验证。若以后升级导致旧路径失效，仅在重新核验同一官方安装来源且成功查询后恢复路径。是否使用此 CLI 进行之前授权的只读额度查询？"))
         {
             _settings = _settings with { CodexCli = installed };
             return true;
@@ -666,14 +616,23 @@ internal sealed partial class AppController : IDisposable
         // No network access or account request merely from picking a file.
         using var trust = PublisherTrust.OpenVerified(path, cli: true);
         if (trust is null) { Notify("无法验证官方签名或产品身份（可能为未支持的 MSIX、证书缓存或版本）；不会运行此文件"); return false; }
-        if (_settings.Privacy.Online && !Confirm("在线额度已开启。切换至这一已验证的 CLI 后将立即尝试只读额度查询。是否确认切换并查询？")) return false;
+        if (_settings.Privacy.Online && !Confirm("在线额度已开启。切换至这一已验证的 CLI 后将立即尝试只读额度查询。仅官方 Store 版升级且旧路径失效时会重新核验并在成功后恢复路径，其他路径不会自动切换。是否确认切换并查询？")) return false;
         _settings = _settings with { CodexCli = path };
         return true;
     }
 
     private void SelectCli()
     {
-        if (!SelectCliPath()) return;
+        if (_selectingCli) return;
+        _selectingCli = true;
+        try
+        {
+            // The picker and confirmation run a nested UI loop. Invalidate
+            // any pending launch/commit before either dialog can pump events.
+            if (_quota.Busy) ResetOnline();
+            if (!SelectCliPath()) return;
+        }
+        finally { _selectingCli = false; }
         ResetOnline(); Persist();
         if (_settings.Privacy.Online) { Notify("官方 CLI 路径已核验，尝试只读查询"); UpdateQuota(true); }
         else Notify("官方 CLI 路径已核验；在线额度保持关闭");
@@ -681,10 +640,11 @@ internal sealed partial class AppController : IDisposable
 
     private void ResetOnline()
     {
+        _online.Dispose(); _online = new();
         ++_onlineGeneration;
         _plusAccountKey=null;_plusCheckedAt=null;
-        _resetCredits=null;if(_settings.Statistics.PlusExhaustions||_settings.Statistics.ResetCredits)CloseTokenHistory();
-        _online.Cancel(); _online.Dispose(); _online = new();
+        CancelPlusWindow();
+        _resetCredits=null;if(_settings.Statistics.PlusExhaustions||_settings.Statistics.PlusWindowUsage||_settings.Statistics.ResetCredits)CloseTokenHistory();
         _quota.Reset();
         if (_snapshot is { Live: true }) _snapshot = null;
         // If local permission is still enabled, a subsequent local event restores
@@ -694,19 +654,32 @@ internal sealed partial class AppController : IDisposable
 
     private async void UpdateQuota(bool manual, bool automatic=false)
     {
-        if (!_settings.Privacy.Online || _disposed || _settings.CodexCli is null) return;
+        if (_selectingCli || !_settings.Privacy.Online || _disposed || _settings.CodexCli is null) return;
         int generation = _onlineGeneration;
         var decision = _quota.Decide(_snapshot, DateTimeOffset.Now, manual, automatic);
         if (decision.Action != QuotaAction.Query) return;
         _status = "正在验证并查询官方额度…";
         _resetCredits=null;_plusAccountKey=null;_plusCheckedAt=null;_historyWindow?.RefreshAccountDetails();
-        bool readCredits=CreditStatistics, observePlus=PlusStatistics;
+        bool readCredits=CreditStatistics, observePlus=PlusStatistics, observeWindow=PlusWindowEnabled;
+        _windowAccountKey=null;_historyWindow?.RefreshAccountDetails();
         string path = _settings.CodexCli;
-        var token = _online.Token;
-        var limits = await Task.Run(() => QuotaTransport.ReadAsync(path, token,observePlus));
-        if (_disposed || generation != _onlineGeneration || token.IsCancellationRequested || !_settings.Privacy.Online) return;
+        var access = _online;
+        bool online = _settings.Privacy.Online;
+        var response = await Task.Run(() => QuotaTransport.ReadAsync(access, online, path, observePlus||observeWindow));
+        if (_disposed || generation != _onlineGeneration) return;
         var now = DateTimeOffset.Now;
+        var result = response.Commit(_settings.Privacy.Online, path, _settings.CodexCli, access.Token, now, replacement =>
+        {
+            var updated = _settings with { CodexCli = replacement };
+            if (!updated.Save()) return false;
+            _settings = updated;
+            return true;
+        });
+        if (result is null) return;
+        var limits = result.Limits;
         bool success = limits is not null && !limits.NeedsUpdate(now);
+        bool reselect = result.Reselect;
+        if (reselect && _snapshot is { Live: true }) _snapshot = null;
         if (limits is not null) _snapshot = new QuotaSnapshot(now, limits with {ResetCredits=null,AccountFingerprint=null}, Live: true);
         if(success&&limits is not null)
         {
@@ -720,9 +693,12 @@ internal sealed partial class AppController : IDisposable
                     _plusExhaustion.Observe(limits.PlanType,primary.WindowMinutes,primary.UsedPercent,primary.ResetsAt,now,true,true,verifiedAccount);
             }
         }
+        if(success&&limits is not null&&observeWindow&&PlusWindowEnabled)ObservePlusWindow(limits,now);
+        else if(observeWindow)CancelPlusWindow();
         _historyWindow?.RefreshAccountDetails();
         _quota.Finish(success, now);
-        _status = success ? "已更新 · 右键设置" : "在线额度暂不可用 · 稍后重试";
+        _status = reselect ? "请重新选择签名 Codex CLI" :
+            success ? "已更新 · 右键设置" : "在线额度暂不可用 · 稍后重试";
         RefreshCard();
     }
 
@@ -807,9 +783,7 @@ internal sealed partial class AppController : IDisposable
             ()=>pet is PixelRect actual?_target?.HeadOccupied(actual):null);
         var work=Native.WorkArea(monitor);
         int width=(int)Math.Round(QuotaCard.CardWidth*scale),height=(int)Math.Round(_card.Height*scale),margin=(int)Math.Round(10*scale);
-        PixelRect? placement=_useNative&&pet is PixelRect anchor
-            ?PlacementPolicy.PlaceAvoidingProbe(work,anchor,width,height,occupied,margin)
-            :PlacementPolicy.Place(work,pet,width,height,occupied,margin);
+        PixelRect? placement=PlacementPolicy.PlaceFullCard(work,pet,width,height,_useNative,occupied,margin);
         if(placement is not PixelRect safe){_card.Hide();return;}
         if(showIfSafe&&!_card.IsVisible)_card.Show();
         _card.Place(safe);
@@ -819,7 +793,7 @@ internal sealed partial class AppController : IDisposable
     {
         if (_disposed) return;
         _card.ApplyTheme(_settings.Theme, _settings.Profile);
-        _card.Refresh(_snapshot, _settings.Profile, _status, DateTimeOffset.Now, _quota.Failures > 0,TaskStatistics?_tokenBatch:null,_settings.EffectiveCardDisplay);
+        _card.Refresh(_snapshot, _settings.Profile, _status, DateTimeOffset.Now, _quota.Failures > 0,TaskStatistics?_tokenBatch:null,_settings.EffectiveCardDisplay,_settings.CardBillingDate);
     }
 
     private System.Windows.Media.Imaging.BitmapSource? Frame(MotionPose pose, DateTimeOffset now)
@@ -832,6 +806,7 @@ internal sealed partial class AppController : IDisposable
     {
         if (_disposed) return;
         if(_releaseMenuDirty&&!MenuOpen){_releaseMenuDirty=false;BuildMenus();}
+        if(_windowCheckedAt is {} verifiedWindowAt&&(!PlusWindowEnabled||DateTimeOffset.Now<verifiedWindowAt||DateTimeOffset.Now-verifiedWindowAt>TimeSpan.FromSeconds(60)))CancelPlusWindow();
         if(_plusAccountKey!=null&&!PlusVisible){_plusAccountKey=null;_plusCheckedAt=null;_historyWindow?.RefreshAccountDetails();}
         if(_resetCredits.HasValue&&!_creditsExpired&&ResetCreditsNow() is null){_creditsExpired=true;_historyWindow?.RefreshAccountDetails();}
         var now = DateTimeOffset.Now;
@@ -893,6 +868,7 @@ internal sealed partial class AppController : IDisposable
             }
             TriggerCard(CardTrigger.Timer);
             if (_card.IsVisible) RefreshCard();
+            RefreshOpenTokenDetails(now);
             UpdateQuota(false);
         }
     }
@@ -900,9 +876,11 @@ internal sealed partial class AppController : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        _online.Revoke();
         _disposed = true; _pulse.Stop(); _calibrationTimer.Stop();
         StopReleaseFeatures();
-        CloseTokenHistory();_billingWindow?.Close();_sessions?.Dispose(); _online.Cancel(); _online.Dispose();
+        StopNotices();_ipWindow?.Close();StopOfficialStatus();_officialWindow?.Close();
+        CloseTokenHistory();CloseTokenDetails();CancelPlusWindow();_billingWindow?.Close();_sessions?.Dispose(); _online.Dispose();
         _mouse?.Dispose(); _target?.Dispose();
         try { _card.Close(); } catch (InvalidOperationException) { }
         try { _overlay.Close(); } catch (InvalidOperationException) { }
@@ -936,12 +914,22 @@ internal static class SelfTest
                 string zipPath=Path.Combine(updateFixture,"manual-preflight.zip");
                 string currentExe=Environment.ProcessPath??throw new InvalidOperationException("self-test main executable unavailable");
                 using(var archive=System.IO.Compression.ZipFile.Open(zipPath,System.IO.Compression.ZipArchiveMode.Create))
+                {
                     System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(archive,currentExe,"GptAssistant.Windows.exe");
+                    foreach(string name in RuntimeEdition.AppFiles.Concat(AppEdition.Lite?Array.Empty<string>():RuntimeEdition.BundledFiles))
+                        System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(archive,Path.Combine(AppContext.BaseDirectory,name),name);
+                }
                 var version=typeof(Program).Assembly.GetName().Version!;
                 var product=(System.Reflection.AssemblyProductAttribute?)Attribute.GetCustomAttribute(typeof(Program).Assembly,typeof(System.Reflection.AssemblyProductAttribute));
-                if(product?.Product!="RemiMate"||version.Major!=1||version.Minor!=4||version.Build!=0)
-                    throw new InvalidOperationException("1.4 identity");
-                PortableUpdate.ValidateManualArchive(zipPath,new ReleaseVersion(version.Major,version.Minor,Math.Max(0,version.Build)),WindowsUpdateTrust.Platform);
+                if(product?.Product!="RemiMate"||version.Major!=1||version.Minor!=5||version.Build!=0)
+                    throw new InvalidOperationException("1.5 identity");
+                PortableUpdate.ValidateManualArchive(zipPath,new ReleaseVersion(version.Major,version.Minor,Math.Max(0,version.Build)),AppEdition.Platform);
+                var wrong=AppEdition.Lite?UpdatePlatform.WindowsX64:UpdatePlatform.WindowsX64Lite;
+                if(AppEdition.Platform is UpdatePlatform.WindowsX64 or UpdatePlatform.WindowsX64Lite)
+                {
+                    try{PortableUpdate.ValidateManualArchive(zipPath,new ReleaseVersion(version.Major,version.Minor,version.Build),wrong);throw new InvalidOperationException("wrong edition accepted");}
+                    catch(InvalidDataException){}
+                }
                 if(Directory.EnumerateFiles(updateFixture).Any(f=>!string.Equals(f,zipPath,StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidOperationException("PE inspection must leave no temp binary");
                 var drive=new DriveInfo(Path.GetPathRoot(updateFixture)!);
@@ -1053,6 +1041,14 @@ internal static class SelfTest
                 Directory.CreateDirectory(previewDir);
                 if (Directory.EnumerateFileSystemEntries(previewDir).Any()) throw new InvalidOperationException("preview directory must be empty");
             }
+            var assetEvidence=new System.Collections.Generic.List<string>();
+            int totalFrames=0;
+            var compactDigests=new System.Collections.Generic.Dictionary<string,string> {
+                ["a"]="03b4557c03f8f832265c4c438513c7a892b637f346a84f224db863831c5cbe10",
+                ["b2"]="e9e26f5605433eff89c4b37c3c63f1f7a9fe01768f5d2170a97f9c29db9f7148",
+                ["remielle"]="c26ecf79be4aa1f7d2fd61f2bceb5a065b1df8c9381c44a359c38b73f10880c1",
+                ["seat"]="ba3ac833c7dabeaff50c8dd85558f9290cc03959bcf8af0d7f0fdc73b23b3307",
+            };
             foreach (var profile in Profiles.All)
             {
                 foreach (bool dark in new[] { false, true })
@@ -1073,10 +1069,18 @@ internal static class SelfTest
                 var motion = new MotionStateMachine(art.Timing, greet: false);
                 motion.Receive(new MotionSignal(MotionSignalKind.Start, "demo"), now);
                 if (art.Frame(motion.Current(now)) is not { } fixture) throw new InvalidOperationException("frame");
+                var (frames,pixelDigest)=art.VerifyAllFrames();
+                if(frames!=(profile.Id=="remielle"?88:112))throw new InvalidOperationException("all artwork frames "+profile.Id);
+                if(fixture.PixelWidth==252&&(!compactDigests.TryGetValue(profile.Id,out var expected)||pixelDigest!=expected))
+                    throw new InvalidOperationException("compressed artwork BGRA digest "+profile.Id);
+                totalFrames+=frames;
+                assetEvidence.Add(profile.Id+" "+fixture.PixelWidth+"x"+fixture.PixelHeight+" "+frames+" frames BGRA "+pixelDigest);
                 if (previewDir is not null) SavePng(fixture, Path.Combine(previewDir, profile.Id + "-working.png"));
                 if (art.Frame(new MotionPose(3,1), TimeSpan.FromMilliseconds(350)) is null) throw new InvalidOperationException("wave");
                 art.SetHitFrame(null);
             }
+            if(totalFrames!=424)throw new InvalidOperationException("all 424 artwork frames");
+            if(previewDir is not null)File.WriteAllLines(Path.Combine(previewDir,"artwork-safety.txt"),assetEvidence.Append("PASS 424 original grid frames, alpha hit and dimensions"));
             if(previewDir is not null)File.WriteAllText(Path.Combine(previewDir,"update-safety.txt"),updateSafetyResult+"\n");
             // Construct but never initialize/show an HWND for the fallback.
             var floating = new FloatingPet(() => throw new InvalidOperationException("unexpected callback"));

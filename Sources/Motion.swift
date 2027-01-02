@@ -94,6 +94,18 @@ enum SessionFile {
         let target=(root == nil ? base.appendingPathComponent(file.lastPathComponent):file.standardizedFileURL)
         guard target.path.hasPrefix(base.path+"/"),
               root==nil || (target.lastPathComponent.hasPrefix("rollout-") && target.pathExtension=="jsonl") else{return nil}
+        return openVerifiedPath(target)
+    }
+    /// Only the fixed sibling index of an explicitly approved .codex/sessions
+    /// directory is eligible. Never accept a caller-supplied index path.
+    static func openIndex(sessionsRoot:URL)->FileHandle? {
+        let root=sessionsRoot.standardizedFileURL,base=root.deletingLastPathComponent()
+        guard root.isFileURL,root.lastPathComponent=="sessions",base.lastPathComponent==".codex" else{return nil}
+        var directory=stat()
+        guard lstat(root.path,&directory)==0,directory.st_mode&S_IFMT==S_IFDIR,directory.st_uid==geteuid() else{return nil}
+        return openVerifiedPath(base.appendingPathComponent("session_index.jsonl"))
+    }
+    private static func openVerifiedPath(_ target:URL)->FileHandle? {
         // Foundation normalizes /private/var and /private/tmp back to
         // the macOS built-in aliases. Expand only those known system paths,
         // never an arbitrary symlink in the approved session tree.
@@ -156,28 +168,43 @@ struct MotionReader {
     }
     private var prefixHash:Int?
     private var prefixLength=0
+    private var scope=DesktopTurnScope()
     private struct Row:Decodable {
         let type:String
         let timestamp:String?
         let payload:Payload
         struct Payload:Decodable {
-            let type:String
+            let type:String?
             let turn_id,root_turn_id,name,role,call_id:String?
             let error:Failure?
             struct Failure:Decodable {init(from decoder:Decoder)throws{}}
         }
     }
     private static let reply=Data("<send_user_message_question_reply>".utf8)
-    private static let markers=["task_started","task_complete","turn_aborted","request_user_input","request_permissions","approval_request","approval_response","request_resolved","send_user_message_question_reply","function_call_output"].map{Data($0.utf8)}
+    private static let turnMarker=Data("turn_id".utf8)
+    private static let markers=["session_meta","task_started","task_complete","turn_aborted","request_user_input","request_permissions","approval_request","approval_response","request_resolved","send_user_message_question_reply","function_call_output"].map{Data($0.utf8)}
+    // Quota reads backwards. Only the Desktop exception needs a forward
+    // replay to prove the pair before accepting this exact completion.
+    mutating func validatesCompletion(_ id:String,root:String?,preceding:Data)->Bool {
+        if scope.desktop {
+            for line in preceding.split(separator:10) where line.range(of:Self.turnMarker) != nil {
+                guard line.count<65536 else{return false}
+                _=parse(line,stamp:0,since:.infinity)
+            }
+        }
+        return scope.accepts(id,root,type:"event_msg",kind:"task_complete")
+    }
     mutating func parse(_ data:Data,stamp:Double?=nil,since:Double,
                         time:(String)->Double={_ in 0})->Signal? {
-        guard Self.markers.contains(where:{data.range(of:$0) != nil}),
-              let row=try? JSONDecoder().decode(Row.self,from:data),
-              (stamp ?? time(row.timestamp ?? ""))>=since else{return nil}
+        guard Self.markers.contains(where:{data.range(of:$0) != nil}) ||
+              (scope.desktop && data.range(of:Self.turnMarker) != nil),
+              let row=try? JSONDecoder().decode(Row.self,from:data) else{return nil}
+        if row.type=="session_meta" {scope.classify(data);return nil}
         let p=row.payload
+        guard scope.accepts(p.turn_id,p.root_turn_id,type:row.type,kind:p.type),
+              (stamp ?? time(row.timestamp ?? ""))>=since else{return nil}
         if row.type=="event_msg" {
             if let id=p.turn_id,!id.isEmpty {
-                guard p.root_turn_id==nil || p.root_turn_id==id else{return nil}
                 switch p.type {
                 case "task_started":
                     turn=id;pending.removeAll();return .start(id)
@@ -234,6 +261,10 @@ struct MotionReader {
             prefixLength=Int(min(end,128))
             guard (try? handle.seek(toOffset:0)) != nil else{return []}
             prefixHash=(try? handle.read(upToCount:prefixLength))?.hashValue
+        }
+        if offset==0,end>limit,(try? handle.seek(toOffset:0)) != nil,
+           let header=try? handle.read(upToCount:65536),let nl=header.firstIndex(of:10) {
+            _=parse(Data(header[..<nl]),since:.infinity)
         }
         if collectTokens && !collectingTokens {
             // Do not read any extra metadata until the independent stats opt-in.

@@ -39,33 +39,9 @@ jobs:
         with:
           dotnet-version: '10.0.405'
       - name: Core synthetic regressions
-        run: dotnet run --project Windows/GptAssistant.Core.Tests/GptAssistant.Core.Tests.csproj --configuration Release -- assets/assistant/remielle/timing.json assets/assistant/a/timing.json assets/assistant/b2/timing.json assets/assistant/seat/timing.json
-      - name: Publish self-contained Windows package
-        run: |
-          dotnet publish Windows/GptAssistant.Windows/GptAssistant.Windows.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=false -o Windows/artifacts/app
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item LICENSE, NOTICE.md -Destination Windows/artifacts/app
-          Copy-Item Windows/README.md -Destination Windows/artifacts/app/README-Windows.md
-      - name: Offline application smoke
-        run: |
-          New-Item -ItemType Directory -Path Windows/artifacts/preview -Force | Out-Null
-          $env:GPT_ASSISTANT_TEST_PREVIEW_DIR = (Resolve-Path Windows/artifacts/preview).Path
-          $p = Start-Process -FilePath Windows/artifacts/app/GptAssistant.Windows.exe -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
-          if ($p.ExitCode -ne 0) { throw "Offline smoke failed: $($p.ExitCode)" }
-          $previews = @(Get-ChildItem Windows/artifacts/preview -Filter *.png)
-          if ($previews.Count -ne 12) { throw "Expected 12 mock preview images, got $($previews.Count)" }
-          $previews | Select-Object Name, Length
-      - name: Package verified versioned build
-        run: |
-          $version = [string]([xml](Get-Content -Raw 'Windows/GptAssistant.Windows/GptAssistant.Windows.csproj')).Project.PropertyGroup.Version
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version: $version" }
-          $binaryVersion = (Get-Item 'Windows/artifacts/app/GptAssistant.Windows.exe').VersionInfo.ProductVersion.Split('+')[0]
-          if ($binaryVersion -ne $version) { throw "Binary version $binaryVersion does not match $version" }
-          $out = "Windows/artifacts/GPT-Assistant-$version-${{ matrix.rid }}.zip"
-          Compress-Archive -Path Windows/artifacts/app/* -DestinationPath $out
-          $hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLowerInvariant()
-          "$hash  $(Split-Path -Leaf $out)" | Set-Content -Encoding ascii Windows/artifacts/SHA256SUMS.txt
-          Write-Output $hash
+        run: dotnet run --project Windows/GptAssistant.Core.Tests/GptAssistant.Core.Tests.csproj --configuration Release -- Windows/Assets/assistant/remielle/timing.json Windows/Assets/assistant/a/timing.json Windows/Assets/assistant/b2/timing.json Windows/Assets/assistant/seat/timing.json
+      - name: Verify both Windows distribution editions
+        run: ./Windows/tests/Build-Distributions.ps1 -Edition Both -OutputDirectory Windows/artifacts
       - name: Upload temporary preview artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -73,6 +49,8 @@ jobs:
           path: |
             Windows/artifacts/*.zip
             Windows/artifacts/SHA256SUMS.txt
-            Windows/artifacts/preview/*.png
+            Windows/artifacts/*-preview/*.png
+            Windows/artifacts/*-preview/*.txt
+            Windows/artifacts/*-fixture.txt
           retention-days: 7
           if-no-files-found: error

@@ -15,6 +15,7 @@ namespace GptAssistant.Windows;
 internal sealed class PetArtwork
 {
     private readonly BitmapSource _atlas, _mask;
+    private readonly AtlasGeometry _geometry;
     private readonly BitmapSource? _wave;
     private readonly int[]? _smooth;
     private readonly Dictionary<(int Row,int Column), BitmapSource> _frames = new();
@@ -22,8 +23,8 @@ internal sealed class PetArtwork
     private BitmapSource? _pixelSource;
     public AtlasTiming Timing { get; }
 
-    private PetArtwork(BitmapSource atlas, BitmapSource mask, AtlasTiming timing, BitmapSource? wave, int[]? smooth)
-    { _atlas = atlas; _mask = mask; Timing = timing; _wave = wave; _smooth = smooth; }
+    private PetArtwork(BitmapSource atlas, BitmapSource mask, AtlasTiming timing, BitmapSource? wave, int[]? smooth, AtlasGeometry geometry)
+    { _atlas = atlas; _mask = mask; Timing = timing; _wave = wave; _smooth = smooth; _geometry=geometry; }
 
     private static BitmapSource? Read(string file)
     {
@@ -46,7 +47,7 @@ internal sealed class PetArtwork
             var folder = Path.Combine(root ?? Path.Combine(AppContext.BaseDirectory, "Assets", "assistant"), profile);
             var atlas = Read(Path.Combine(folder, "atlas.png"));
             var mask = Read(Path.Combine(folder, "mask.png"));
-            if (atlas is null || mask is null || atlas.PixelWidth != 3072 || atlas.PixelHeight != 4576 ||
+            if (atlas is null || mask is null || AtlasGeometry.FromAtlas(atlas.PixelWidth,atlas.PixelHeight) is not {} geometry ||
                 mask.PixelWidth != 192 || mask.PixelHeight != 208) return null;
             var file = Path.Combine(folder, "timing.json");
             if (!File.Exists(file) || new FileInfo(file).Length > 65536) return null;
@@ -57,12 +58,12 @@ internal sealed class PetArtwork
                 wave = Read(Path.Combine(folder, "wave.png"));
                 using var json = JsonDocument.Parse(File.ReadAllText(file));
                 var candidate = json.RootElement.GetProperty("states")[3].GetProperty("smooth").EnumerateArray().Select(item => item.GetInt32()).ToArray();
-                if (wave is not null && wave.PixelWidth == 3072 && wave.PixelHeight == 1248 &&
+                if (wave is not null && geometry.MatchesWave(wave.PixelWidth,wave.PixelHeight) &&
                     candidate.Length == 24 && candidate.All(ms => ms is > 0 and <= 2000) &&
                     candidate.Sum() == (int)timing.Duration(MotionKind.Waving).TotalMilliseconds) smooth = candidate;
             }
             catch { wave = null; smooth = null; } // the ordinary 8-frame atlas remains valid
-            return new PetArtwork(atlas, mask, timing, wave, smooth);
+            return new PetArtwork(atlas, mask, timing, wave, smooth,geometry);
         }
         catch { return null; }
     }
@@ -76,7 +77,8 @@ internal sealed class PetArtwork
             while (index < 23 && remaining >= _smooth[index]) remaining -= _smooth[index++];
             if (!_frames.TryGetValue((100,index), out var smoothFrame))
             {
-                var crop = new CroppedBitmap(_wave, new Int32Rect(index % 8 * 384, index / 8 * 416, 384, 416));
+                var cell=_geometry.Crop(index/8,index%8,true);
+                var crop = new CroppedBitmap(_wave, new Int32Rect(cell.X,cell.Y,cell.Width,cell.Height));
                 crop.Freeze(); _frames[(100,index)] = smoothFrame = crop;
             }
             return smoothFrame;
@@ -84,11 +86,59 @@ internal sealed class PetArtwork
         if (pose.Row < 0 || pose.Row > 10 || pose.Column < 0 || pose.Column > 7) return null;
         if (!_frames.TryGetValue((pose.Row, pose.Column), out var frame))
         {
-            var crop = new CroppedBitmap(_atlas, new Int32Rect(pose.Column * 384, pose.Row * 416, 384, 416));
+            var cell=_geometry.Crop(pose.Row,pose.Column);
+            var crop = new CroppedBitmap(_atlas, new Int32Rect(cell.X,cell.Y,cell.Width,cell.Height));
             crop.Freeze();
             _frames[(pose.Row, pose.Column)] = frame = crop;
         }
         return frame;
+    }
+
+    internal (int Frames,string PixelDigest) VerifyAllFrames()
+    {
+        using var digest=System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        int count=0;
+        void Check(BitmapSource? frame)
+        {
+            if(frame is null||frame.PixelWidth!=_geometry.Width||frame.PixelHeight!=_geometry.Height)
+                throw new InvalidDataException("atlas crop dimensions");
+            SetHitFrame(frame);
+            var pixels=_pixels!;
+            bool opaque=false,transparent=false;
+            var bounds=new PixelRect(0,0,frame.PixelWidth,frame.PixelHeight);
+            for(int i=0;i<pixels.Length;i+=4)
+            {
+                byte alpha=pixels[i+3];
+                if(alpha>=96&&!opaque)
+                {
+                    int x=i/4%frame.PixelWidth,y=i/4/frame.PixelWidth;
+                    if(!Hit(bounds,new PixelPoint(x,y)))throw new InvalidDataException("opaque pixel hit");
+                    opaque=true;
+                }
+                if(alpha<96&&!transparent)
+                {
+                    int x=i/4%frame.PixelWidth,y=i/4/frame.PixelWidth;
+                    if(Hit(bounds,new PixelPoint(x,y)))throw new InvalidDataException("transparent pixel hit");
+                    transparent=true;
+                }
+                // RGB under alpha zero is visually irrelevant and may be
+                // normalized by native PNG decoders. Keep all visible BGRA bytes.
+                if(alpha==0)pixels[i]=pixels[i+1]=pixels[i+2]=0;
+            }
+            if(!opaque||!transparent||Hit(bounds,new PixelPoint(-1,-1)))
+                throw new InvalidDataException("alpha coverage");
+            digest.AppendData(pixels);count++;
+        }
+        for(int row=0;row<11;row++)
+        for(int col=0;col<8;col++)Check(Frame(new MotionPose(row,col)));
+        if(_wave!=null&&_smooth!=null)
+        {
+            int elapsed=0;
+            for(int i=0;i<_smooth.Length;i++){Check(Frame(new MotionPose(3,0),TimeSpan.FromMilliseconds(elapsed)));elapsed+=_smooth[i];}
+            if(elapsed!=(int)Timing.Duration(MotionKind.Waving).TotalMilliseconds)throw new InvalidDataException("wave timing");
+        }
+        SetHitFrame(null);
+        return(count,Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant());
     }
 
     public void SetHitFrame(BitmapSource? visibleFrame)

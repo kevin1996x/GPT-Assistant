@@ -246,7 +246,7 @@ enum TokenDailyHistory {
         return true
     }
     static func scan(root:URL,days:Int,calendar:Calendar = .current,now:Date=Date(),
-                     cancelled:()->Bool)->DailyTokenReport? {
+                     detailSink:((TokenTaskReport?,TokenDetailEvent?)->Void)?=nil, cancelled:()->Bool)->DailyTokenReport? {
         guard !cancelled() else{return nil}
         var a=DailyTokenAccumulator(calendar:calendar,days:days,now:now)
         guard safeDirectoryChain(root) else{a.noteIncomplete();return a.report}
@@ -313,12 +313,17 @@ enum TokenDailyHistory {
                   let source=meta.payload.source else{a.noteIncomplete();continue}
             if source.kind == .subagent {continue}
             guard source.kind == .root,let id=meta.payload.id,!id.isEmpty,id.utf8.count<=256 else{a.noteIncomplete();continue}
+            var scope=DesktopTurnScope()
+            scope.classify(Data(prefix[..<nl]))
+            if scope.excluded {continue}
             if !sessionIDs.insert(id).inserted {a.noteIncomplete();continue}
+            var detailTracker=TokenUsageTracker(detailEnabled:detailSink != nil)
             let limit=min(maxFileBytes,remaining)
             guard limit>0 else{a.noteIncomplete();break}
             let start=end-UInt64(min(UInt64(limit),end))
             var cursor=DailyTokenCursor()
             if start==0 {cursor.startFreshRoot()} else{cursor.startRootTail();a.noteIncomplete()}
+            if detailSink != nil {detailTracker.inspectOrigin(Data(prefix[..<nl]),fullFileStart:start==0)}
             guard (try? handle.seek(toOffset:start)) != nil,
                   let data=try? handle.read(upToCount:Int(end-start)) else{a.noteIncomplete();continue}
             remaining-=data.count;a.noteRead()
@@ -328,7 +333,17 @@ enum TokenDailyHistory {
             if last+1<data.endIndex {a.noteIncomplete()}
             for line in data[from..<last].split(separator:10,omittingEmptySubsequences:true){
                 if cancelled(){return nil}
-                guard line.count<maxLineBytes else{cursor.invalidate();a.noteIncomplete();continue}
+                guard line.count<maxLineBytes else{
+                    cursor.invalidate();a.noteIncomplete()
+                    if let detailSink,let report=detailTracker.invalidate(at:now.timeIntervalSince1970,ending:false){detailSink(report,nil)}
+                    continue
+                }
+                if let detailSink {
+                    let reports=detailTracker.ingest(Data(line),since:a.start.timeIntervalSince1970,now:now.timeIntervalSince1970,
+                        time:{timestamp($0,fractional,plain)?.timeIntervalSince1970 ?? 0})
+                    for report in reports {detailSink(report,nil)}
+                    if let event=detailTracker.detailEvent {detailSink(nil,event)}
+                }
                 // Skip content-bearing records unless they might carry the
                 // relevant metadata. Never decode their arbitrary text fields.
                 if !line.contains(34){continue}
@@ -339,6 +354,7 @@ enum TokenDailyHistory {
                    line.range(of:Data("\"turn_context\"".utf8))==nil {continue}
                 guard let row=try? decoder.decode(Row.self,from:line) else{cursor.invalidate();a.noteIncomplete();continue}
                 let p=row.payload
+                guard scope.accepts(p.turn_id,p.root_turn_id,type:row.type,kind:p.type) else{cursor.invalidateLifecycle();a.noteIncomplete();continue}
                 if row.type=="turn_context",let name=p.model,let turn=p.turn_id,
                    name.utf8.count<=256,turn.utf8.count<=256 {
                     guard let eventTime=timestamp(row.timestamp,fractional,plain),cursor.acceptTimestamp(eventTime,now:now) else{cursor.invalidateLifecycle();a.noteIncomplete();continue}
@@ -348,7 +364,6 @@ enum TokenDailyHistory {
                 switch p.type {
                 case "task_started":
                     guard let turn=p.turn_id,!turn.isEmpty,turn.utf8.count<=256 else{cursor.invalidate();a.noteIncomplete();continue}
-                    guard p.root_turn_id==nil || p.root_turn_id==turn else{cursor.invalidateLifecycle();a.noteIncomplete();continue}
                     guard let eventTime=timestamp(row.timestamp,fractional,plain),cursor.acceptTimestamp(eventTime,now:now) else{cursor.invalidateLifecycle();a.noteIncomplete();continue}
                     cursor.startTurn(turn)
                 case "task_complete","turn_aborted":
@@ -366,4 +381,11 @@ enum TokenDailyHistory {
         }
         return cancelled() ? nil:a.report
     }
+    static func detailCollection(root:URL,days:Int,calendar:Calendar = .current,now:Date=Date(),cancelled:()->Bool)->TokenDetailCollection? {
+        var collection=TokenDetailCollection()
+        guard let result=scan(root:root,days:days,calendar:calendar,now:now,detailSink:{collection.ingest($0,$1)},cancelled:cancelled) else{return nil}
+        if result.boundedOrIncomplete {collection.noteGap()}
+        return collection
+    }
+
 }

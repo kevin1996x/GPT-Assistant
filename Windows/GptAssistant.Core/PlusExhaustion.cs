@@ -50,7 +50,7 @@ public sealed class PlusExhaustionStore
         try{return DayKey(new DateOnly(day/10000,day/100%100,day%100))==day;}catch(ArgumentOutOfRangeException){return false;}
     }
     private static DateOnly LocalDay(DateTimeOffset timestamp,TimeZoneInfo zone)=>DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timestamp,zone).DateTime);
-    private static bool SafeDirectories(string directory,bool create)
+    internal static bool SafeDirectories(string directory,bool create)
     {
         var parent=Path.GetDirectoryName(directory);
         if(parent is not null&&!SafeDirectories(parent,create))return false;

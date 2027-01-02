@@ -38,6 +38,34 @@ internal static class PlacementRegressionFixtures
             check(PlacementPolicy.PlaceAvoidingProbe(work,pet,326,218,observed,10)==head,"stable clear tick "+i);
         }
 
+        // Date raises the card from 218 to 236 DIPs (290 with three metrics).
+        // Simulate physical desktop work area excluding a 48px bottom taskbar.
+        var dateWork=new PixelRect(0,0,1024,552);
+        var datePet=new PixelRect(850,390,990,540);
+        var dateProbe=PlacementPolicy.HeadProbe(datePet);
+        bool dateSafe(PixelRect? candidate,int height)=>candidate is PixelRect bounds&&bounds.Width==326&&bounds.Height==height&&
+            dateWork.Contains(bounds)&&!bounds.Intersects(datePet)&&!bounds.Intersects(dateProbe);
+        check(dateSafe(PlacementPolicy.PlaceFullCard(dateWork,datePet,326,236,true,false,10),236),"date clear-probe fits full native card");
+        foreach(bool probeOccupied in new[]{PlacementPolicy.HeadOccupied(true,()=>true),PlacementPolicy.HeadOccupied(true,()=>null),
+            PlacementPolicy.HeadOccupied(false,()=>throw new Exception("probe read while denied"))})
+        foreach(int newHeight in new[]{236,290})
+        {
+            var placed=PlacementPolicy.PlaceFullCard(dateWork,datePet,326,newHeight,true,probeOccupied,10);
+            check(dateSafe(placed,newHeight)&&placed is PixelRect bounds&&bounds.Right<=datePet.Left,"date occupied/unknown native side full height");
+        }
+        var crampedWork=new PixelRect(0,0,700,255);
+        var crampedPet=new PixelRect(550,110,690,250);
+        check(PlacementPolicy.PlaceFullCard(crampedWork,crampedPet,326,218,true,true,10) is {Height:218},"base-height native side fits");
+        check(PlacementPolicy.PlaceFullCard(crampedWork,crampedPet,326,236,true,true,10)==null,"date-height impossible native side hides whole card");
+        // Entry point must reject the legacy independent fallback's clipped rectangle.
+        PixelRect? independent=PlacementPolicy.PlaceFullCard(crampedWork,crampedPet,326,236,false,false,10);
+        check(independent is null,"date height impossible independent side hides whole card rather than 235px clamp");
+        check(PlacementPolicy.PlaceFullCard(crampedWork,crampedPet,326,218,false,false,10)==PlacementPolicy.Place(crampedWork,crampedPet,326,218,false,10),"old height independent placement remains unchanged");
+        check(PlacementPolicy.PlaceFullCard(dateWork,datePet,326,236,false,false,10)==PlacementPolicy.Place(dateWork,datePet,326,236,false,10),"normal date independent placement remains unchanged");
+        check(PlacementPolicy.PlaceFullCard(crampedWork,null,326,236,false,false,10)==null,"manual no-pet date card won't shrink");
+        var congested=new PixelRect(0,0,400,280);var centerPet=new PixelRect(80,60,320,260);
+        check(PlacementPolicy.PlaceFullCard(congested,centerPet,326,236,false,false,10)==null,"do not overlap pet when full sized independent card has no safe position");
+        check(PlacementPolicy.PlaceFullCard(new PixelRect(-800,0,0,255),null,326,236,false,false,10)==null,"offset monitor taskbar constraint");
         var modal=new ModalInteraction();int extend=0,positions=0;
         void Tick(){if(!modal.Active)positions++;}
         foreach(var reason in new[]{"update check success","update check failed","download consent","verified download done","archive open failed","archive unsafe","privacy","settings","system picker"})

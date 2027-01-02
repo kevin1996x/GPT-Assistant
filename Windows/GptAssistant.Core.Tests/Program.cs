@@ -491,11 +491,31 @@ internal static class Program
         Console.WriteLine("PASS independent/follow Windows lifecycle, initial absent, hidden, reopen and unknown");
     }
 
+    private static void AtlasGeometryRegression()
+    {
+        foreach(var pair in new[]{(Width:384,Height:416),(Width:252,Height:273)})
+        {
+            var g=AtlasGeometry.FromAtlas(pair.Width*8,pair.Height*11)!;
+            Check(g.Width==pair.Width&&g.Height==pair.Height,"strict atlas geometry");
+            Check(g.MatchesWave(pair.Width*8,pair.Height*3)&&!g.MatchesWave(pair.Width*8,pair.Height*3+1),"strict wave geometry");
+            for(int row=0;row<11;row++)
+            for(int col=0;col<8;col++)
+                Check(g.Crop(row,col)==(col*pair.Width,row*pair.Height,pair.Width,pair.Height),"each atlas cell");
+            for(int row=0;row<3;row++)
+            for(int col=0;col<8;col++)
+                Check(g.Crop(row,col,true)==(col*pair.Width,row*pair.Height,pair.Width,pair.Height),"each smooth wave cell");
+            try{g.Crop(11,0);Check(false,"reject row");}catch(ArgumentOutOfRangeException){Check(true,"reject row");}
+            try{g.Crop(0,8);Check(false,"reject col");}catch(ArgumentOutOfRangeException){Check(true,"reject col");}
+        }
+        Check(AtlasGeometry.FromAtlas(2016,3004)==null&&AtlasGeometry.FromAtlas(2015,3003)==null&&
+            AtlasGeometry.FromAtlas(3072,3003)==null,"reject near misses and mixed dimensions");
+    }
+
     public static int Main(string[] args)
     {
         string directory=Path.Combine(Path.GetTempPath(),"gptassistant-core-fixture-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        try{PlacementRegressionFixtures.Run(Check);PlusExhaustionFixtures.Run(Check);SubscriptionDateFixtures.Run();TokenHistoryFixtures.Run(Check);TokenMeterTests.Run(Check);Quota();CardTriggers();RunModes();Updates(directory);PortableUpdates(directory);Privacy();Parser();Motion(directory,args);Files(directory);Console.WriteLine($"PASS {assertions} assertions");return 0;}
+        try{StoreCliFixtures.Run(Check).GetAwaiter().GetResult();RuntimeEditionFixtures.Run(Check,directory);AtlasGeometryRegression();OptionalFixtures.CheckIP().GetAwaiter().GetResult();OptionalFixtures.Panel();OptionalFixtures.Notices();OfficialStatusFixtures.Run(Check);PlacementRegressionFixtures.Run(Check);PlusExhaustionFixtures.Run(Check);SubscriptionDateFixtures.Run();TokenHistoryFixtures.Run(Check);TokenAccountingFixtures.Run(Check);SessionTitleFixtures.Run(Check);SessionSelectionFixtures.Run(Check);ManualNoticeConsentFixtures.Run(Check);PlusWindowUsageFixtures.Run(Check);TokenMeterTests.Run(Check);Quota();CardTriggers();RunModes();Updates(directory);PortableUpdates(directory);Privacy();Parser();Motion(directory,args);Files(directory);Console.WriteLine($"PASS {assertions} assertions");return 0;}
         finally{Directory.Delete(directory,recursive:true);}
     }
 }

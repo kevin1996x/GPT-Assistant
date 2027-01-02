@@ -6,14 +6,66 @@ internal static class TokenMeterTests
     {
         var now=DateTimeOffset.FromUnixTimeSeconds(2_000_000_000);
         var since=now.AddSeconds(-30);
+        byte[] Desktop(string source="vscode",string session="s",string outer="outer",string local="local",string? parent=null)
+        {
+            var lines=new List<string>();
+            void Row(string type,object payload,int secs)=>lines.Add(JsonSerializer.Serialize(new{type,timestamp=now.AddSeconds(secs),payload}));
+            Row("session_meta",new{source,id="s",session_id=session,originator="Codex Desktop",thread_source="agent_created_thread",parent_thread_id=parent},-6);
+            Row("event_msg",new{type="task_started",turn_id="local",root_turn_id="outer"},-5);
+            Row("turn_context",new{turn_id=local,root_turn_id=outer,model="m"},-4);
+            Row("response_item",new{type="message",role="assistant"},-2);
+            var counters=new{input_tokens=80,output_tokens=20,total_tokens=100};
+            Row("event_msg",new{type="token_count",info=new{total_token_usage=counters,last_token_usage=counters}},-1);
+            Row("event_msg",new{type="task_complete",turn_id="local",root_turn_id="outer"},0);
+            return System.Text.Encoding.UTF8.GetBytes(string.Join("\n",lines)+"\n");
+        }
+        var desktopBook=new TokenBatchBook();
+        foreach(var source in new[]{"vscode","root"})
+        {
+            var update=new SessionParser().ParseCompleteLines(Desktop(source),since,now);
+            check(update.Completed&&update.Signals.Count==2&&update.TokenReports!.Any(r=>r.Rate?.TokensPerSecond==10),"Desktop start, rate and completion");
+            desktopBook.Apply(update.TokenReports!);
+        }
+        check(desktopBook.View(now).Total==100,"Desktop mirror counted once");
+        check(new SessionParser(false).ParseCompleteLines(Desktop(),since,now).Completed,"Desktop completion without metering");
+        foreach(var bytes in new[]{Desktop("unknown"),Desktop(session:"other"),Desktop(parent:"parent"),Desktop("guardian_review"),Desktop(outer:"local"),Desktop(local:"other")})
+        {
+            var update=new SessionParser().ParseCompleteLines(bytes,since,now);
+            check(!update.Completed&&update.TokenReports!.All(r=>r.Tokens==null&&r.Rate==null),"unverified or conflicting Desktop pair");
+        }
+        using var desktopLog=new MemoryStream(Desktop());
+        using var mirrorLog=new MemoryStream(Desktop());
+        check(TokenHistory.ReadStreams([desktopLog,mirrorLog],now,default,TimeZoneInfo.Utc).Days[^1].Tokens==100,"Desktop history and mirror");
         var meter=new TokenMeter();
         IReadOnlyList<TokenTask> Feed(string type,string json,int secs)
         {using var doc=JsonDocument.Parse(json);return meter.Process(type,doc.RootElement,now.AddSeconds(secs),since);}
         Feed("session_meta","""{"source":"cli","id":"session-one"}""",-10);
         Feed("event_msg","""{"type":"task_started","turn_id":"1","root_turn_id":"1"}""",-10);
         Feed("turn_context","""{"turn_id":"1","model":"model"}""",-9);
-        foreach(var (value,label) in new (long,string)[]{(0,"0"),(9999,"9,999"),(10000,"10,000（约1万）"),(9999999,"9,999,999（约1千万）"),(12229897,"12,229,897（约1.2千万）"),(60000000,"60,000,000（约6千万）"),(99499999,"99,499,999（约9.9千万）"),(99500000,"99,500,000（约1亿）"),(99950000,"99,950,000（约1亿）"),(120000000,"120,000,000（约1.2亿）"),(4540000000,"4,540,000,000（约45.4亿）")})
-            check(TokenBatch.Amount(value,false)==label,"Chinese exact total and rounding");
+        foreach(var (value,label) in new (long,string)[]{(0,"0"),
+            (9999,"9,999"),
+            (20000000,"20,000,000（约2千万）"),
+            (22584724,"22,584,724（约2.3千万）"),
+            (22500000,"22,500,000（约2.3千万）"),
+            (22499999,"22,499,999（约2.2千万）"),
+            (1790500,"1,790,500（约179.1万）"),
+            (9999499,"9,999,499（约999.9万）"),
+            (9999500,"9,999,500（约1千万）"),
+            (9223372036854775807,"9,223,372,036,854,775,807（约92233720368.5亿）"),
+            (10000,"10,000（约1万）"),
+            (9999999,"9,999,999（约1千万）"),
+            (12229897,"12,229,897（约1.2千万）"),
+            (60000000,"60,000,000（约6千万）"),
+            (99499999,"99,499,999（约9.9千万）"),
+            (99500000,"99,500,000（约1亿）"),
+            (99950000,"99,950,000（约1亿）"),
+            (120000000,"120,000,000（约1.2亿）"),
+            (4540000000,"4,540,000,000（约45.4亿）")})
+        {
+            check(TokenBatch.Amount(value,false)==label&&TokenBatch.FormatTotal((decimal)value)==label,"exact total and chart rounding");
+            if(value>=10000)
+                check(new TokenBatch([new TokenTask(Guid.NewGuid(),now,null,now,value,false,null,TokenPhase.Generating)],value,false,null,false).Label.StartsWith(label[(label.IndexOf('约')+1)..^1]+" tok"),"compact and exact agree");
+        }
         check(new TokenBatch([new TokenTask(Guid.NewGuid(),now,null,now,4540000000,false,null,TokenPhase.Generating)],4540000000,false,null,false).Label.Contains("45.4亿"),"compact card uses Chinese magnitude");
         var zero=Feed("event_msg","""{"type":"token_count","info":{"total_token_usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0},"last_token_usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}""",-8);
         check(zero.Last().Tokens==0,"task explicit zero");
@@ -36,6 +88,7 @@ internal static class TokenMeterTests
         check(book.View(now.AddSeconds(5)).Total==240&&book.View(now.AddSeconds(5)).Rate is null,"parallel calls count tokens but suppress rate");
         book.Apply(Feed("event_msg","""{"type":"task_complete","turn_id":"1","root_turn_id":"1"}""",6));
         var completed=book.View(now.AddSeconds(6));
+        check(completed.CardSpeedLabel=="均* ≈5 tok/s"&&completed.DisplayDetail(new(Speed:true),now).Contains("部分平均：只有有效生成区间"),"card partial coverage");
         check(completed.Total==240&&completed.SpeedLabel=="部分平均 ≈5 tok/s"&&completed.Tasks.Single().Rate is null,"only verified pre-tool output counts once");
         check(completed.At(now.AddSeconds(606)).Rate==5&&completed.At(now.AddSeconds(607)).Tasks.Count==0&&book.View(now.AddSeconds(607)).Rate is null,"600s inclusive retention");
         check(!completed.DisplayDetail(new(Current:true),now).Contains("tok/s")&&completed.DisplayDetail(new(Speed:true),now).Contains("有效生成秒数"),"speed visibility and weighting note");
@@ -56,7 +109,7 @@ internal static class TokenMeterTests
         check(book.View(now.AddSeconds(16)).SpeedLabel=="≈20 tok/s","last segment while running");
         book.Apply(Feed("event_msg","""{"type":"task_complete","turn_id":"2"}""",17));
         var weighted=book.View(now.AddSeconds(17));
-        check(weighted.SpeedLabel=="平均 ≈15 tok/s"&&weighted.Label.EndsWith("均 ≈15 /s")&&weighted.Tasks.Single().AverageLabel==weighted.SpeedLabel,"90 output over 6s excludes input and duplicate snapshots");
+        check(weighted.CardSpeedLabel=="均 ≈15 tok/s"&&weighted.SpeedLabel=="平均 ≈15 tok/s"&&weighted.Label.EndsWith("均 ≈15 /s")&&weighted.Tasks.Single().AverageLabel==weighted.SpeedLabel,"90 output over 6s excludes input and duplicate snapshots");
         var mirror=weighted.Tasks.Single() with {Stamp=now.AddSeconds(18),Generation=default,Partial=true};
         book.Apply([mirror,mirror,sameSession]);
         check(book.View(now.AddSeconds(18)).SpeedLabel=="部分平均 ≈15 tok/s","lifecycle mirror and late live report");
@@ -102,7 +155,7 @@ internal static class TokenMeterTests
         concurrent.Apply(new[]{new TokenTask(Guid.NewGuid(),now,null,now.AddSeconds(4),10,false,new TokenRate(10,now,now.AddSeconds(3)),TokenPhase.Generating),new TokenTask(Guid.NewGuid(),now.AddSeconds(1),null,now.AddSeconds(4),20,false,new TokenRate(20,now.AddSeconds(1),now.AddSeconds(4)),TokenPhase.Generating)});
         check(concurrent.View(now.AddSeconds(4)).Total==30&&concurrent.View(now.AddSeconds(4)).Rate==30,"overlap sums common rate intervals");
         var speedView=concurrent.View(now.AddSeconds(4));
-        check(speedView.SpeedLabel=="≈30 tok/s"&&speedView.Label.EndsWith("· ≈30 /s"),"speed unit spacing");
+        check(speedView.CardSpeedLabel==speedView.SpeedLabel&&speedView.SpeedLabel=="≈30 tok/s"&&speedView.Label.EndsWith("· ≈30 /s"),"speed unit spacing");
         check(new TokenBatchBook().View(now).SpeedLabel=="— tok/s","unknown speed units");
         check(concurrent.View(now.AddSeconds(60)).Rate is null,"stale aggregate rate expires");
         var delayed=new TokenBatchBook();

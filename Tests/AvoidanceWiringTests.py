@@ -23,4 +23,9 @@ assert "statusIconChanged={ [weak self] in self?.statusToggleIcon() }" in app, "
 assert "button.image=logo;button.imagePosition = .imageOnly" in app and "StatusMenuArtwork.template(BubblePainter.lumen)" in app, "real status item uses only a monochrome system template of Lumen art, no text"
 refresh=app[app.index("    private func refreshStatusMenu(){"):app.index("    @objc private func statusToggleIcon()")]
 assert refresh.index("standalone?.contentView?.menu=")<refresh.index("if !show"), "hidden icon must never lose pet recovery menu"
+# Actual AppKit hit testing may identify Finder desktop (very low layer).
+# An on-screen snapshot that excludes desktop falsely returns unknown.
+dock_probe=app[app.index("    static func dateDockStripClear(expanded:NSRect"):app.index("    // The native Quick Chat canvas")]
+assert "CGWindowListCopyWindowInfo([.optionOnScreenOnly],0)" in dock_probe and ".excludeDesktopElements" not in dock_probe
+assert "Placement.dateDockHitIsClear(number:number,layer:layers[number],dockLevel:dockLevel)" in dock_probe, "unknown/high/Dock hit must still fail closed"
 print("PASS unified modal/menu, stale-capture and auxiliary geometry wiring")

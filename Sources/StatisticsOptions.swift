@@ -2,7 +2,7 @@ import Foundation
 import CoreFoundation
 
 enum StatisticsFeature:String,CaseIterable {
-    case taskUsage,dailyHistory,plusExhaustion,subscriptionDate,resetCredits
+    case taskUsage,dailyHistory,plusExhaustion,subscriptionDate,resetCredits,plusWindowUsage,tokenDetails
     var key:String {"stats.v1."+rawValue}
     var label:String {
         switch self {
@@ -11,11 +11,13 @@ enum StatisticsFeature:String,CaseIterable {
         case .plusExhaustion:return "Plus 5小时触底次数"
         case .subscriptionDate:return "套餐续费／到期日期"
         case .resetCredits:return "可用重置次数"
+        case .plusWindowUsage:return "Plus 5 小时触底用量"
+        case .tokenDetails:return "Token 详情统计"
         }
     }
 }
 struct StatisticsOptions:Equatable {
-    var taskUsage=false,dailyHistory=false,plusExhaustion=false,subscriptionDate=false,resetCredits=false
+    var taskUsage=false,dailyHistory=false,plusExhaustion=false,subscriptionDate=false,resetCredits=false,plusWindowUsage=false,tokenDetails=false
     /// UserDefaults is an Objective-C property list. Darwin Foundation may
     /// bridge NSNumber(1) to Swift Bool; test the actual CFBoolean identity
     /// before reading the boolean value so corrupted numeric preferences fail closed.
@@ -38,6 +40,8 @@ struct StatisticsOptions:Equatable {
             case .plusExhaustion:return plusExhaustion
             case .subscriptionDate:return subscriptionDate
             case .resetCredits:return resetCredits
+            case .plusWindowUsage:return plusWindowUsage
+            case .tokenDetails:return tokenDetails
             }
         }
         set {
@@ -47,6 +51,8 @@ struct StatisticsOptions:Equatable {
             case .plusExhaustion:plusExhaustion=newValue
             case .subscriptionDate:subscriptionDate=newValue
             case .resetCredits:resetCredits=newValue
+            case .plusWindowUsage:plusWindowUsage=newValue
+            case .tokenDetails:tokenDetails=newValue
             }
         }
     }
@@ -59,7 +65,8 @@ struct StatisticsAccess {
         guard options[feature] else{return false}
         switch feature {
         case .taskUsage:return sessions && hostVerified
-        case .dailyHistory:return sessions
+        case .dailyHistory,.tokenDetails:return sessions
+        case .plusWindowUsage:return sessions && online
         case .plusExhaustion,.resetCredits:return online
         case .subscriptionDate:return true
         }

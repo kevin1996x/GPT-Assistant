@@ -28,7 +28,28 @@ import Foundation
         func feed(_ d:Data,now:Double=1100) {
             for report in tracker.ingest(d,since:1000,now:now,time:parse) {book.accept(report)}
         }
-        for (value,expected) in [(0,"0"),(9999,"9,999"),(10000,"10,000（约1万）"),(9999999,"9,999,999（约1千万）"),(12229897,"12,229,897（约1.2千万）"),(60000000,"60,000,000（约6千万）"),(99499999,"99,499,999（约9.9千万）"),(99500000,"99,500,000（约1亿）"),(99950000,"99,950,000（约1亿）"),(120000000,"120,000,000（约1.2亿）"),(4540000000,"4,540,000,000（约45.4亿）")] {
+        for (value,expected) in [(0,"0"),
+            (9999,"9,999"),
+            (20000000,"20,000,000（约2千万）"),
+            (22584724,"22,584,724（约2.3千万）"),
+            (22500000,"22,500,000（约2.3千万）"),
+            (22499999,"22,499,999（约2.2千万）"),
+            (1790500,"1,790,500（约179.1万）"),
+            (9999499,"9,999,499（约999.9万）"),
+            (9999500,"9,999,500（约1千万）"),
+            (9223372036854775807,"9,223,372,036,854,775,807（约92233720368.5亿）"),
+            (10000,"10,000（约1万）"),
+            (9999999,"9,999,999（约1千万）"),
+            (12229897,"12,229,897（约1.2千万）"),
+            (60000000,"60,000,000（约6千万）"),
+            (99499999,"99,499,999（约9.9千万）"),
+            (99500000,"99,500,000（约1亿）"),
+            (99950000,"99,950,000（约1亿）"),
+            (120000000,"120,000,000（约1.2亿）"),
+            (4540000000,"4,540,000,000（约45.4亿）")] {
+            if let suffix=expected.components(separatedBy:"（约").dropFirst().first {
+                check(TokenBatchSnapshot.short(Int64(value))==String(suffix.dropLast()),"chart and total agree")
+            }
             check(TokenBatchSnapshot.number(Int64(value))==expected,"Chinese exact total and rounding")
         }
         // Baseline from old historical cumulative metadata; do not count the old turn.
@@ -111,6 +132,9 @@ import Foundation
         check(book.snapshot(at:1040).details.first?.rate==nil,"expired detail speed")
         check(book.snapshot(at:1035).aggregateRate==10 && book.snapshot(at:1035.01).aggregateRate==nil,"20s freshness")
         feed(event(1041,"task_complete",["turn_id":"mid"]))
+        let subset=book.snapshot(at:1041)
+        check(subset.explanation([.speed]).contains("部分平均：只有有效生成区间"),"partial coverage in tooltip")
+        check(subset.cardMetric(.speed)=="均* ≈14 tok/s" && finished.cardMetric(.speed)=="均 ≈41 tok/s","card averages")
         check(book.snapshot(at:1041).metricText(.speed)=="部分平均 ≈14 tok/s","mid-turn weighted subset 100/7")
         // New client logs may contain consecutive token snapshots without an
         // explicit assistant-message terminal; only uninterrupted generation
@@ -226,6 +250,30 @@ import Foundation
         gap.accept(secondSession);gap.noteGap()
         check(gap.snapshot(at:1017).metricText(.speed,short:true)=="均* ≈80 /s","log gap marks subset")
         check(GenerationTotals(output:1,seconds:120).average.map{GenerationTotals.label($0,partial:false)}=="平均 <1 tok/s","no rounded zero")
+        let desktop:[String:Any]=["source":"vscode","originator":"Codex Desktop","thread_source":"agent_created_thread","session_id":"s","id":"s"]
+        func replayDesktop(_ changes:[String:Any]=[:],local:String="local",outer:String="outer") {
+            tracker=TokenUsageTracker()
+            feed(row(1000,"session_meta",desktop.merging(changes){_,new in new}))
+            feed(event(1001,"task_started",["turn_id":"local","root_turn_id":"outer"]))
+            feed(row(1002,"turn_context",["turn_id":local,"root_turn_id":outer,"model":"m"]))
+            feed(item(1004,"message",["role":"assistant"]))
+            feed(usage(1005,counts(80,20),counts(80,20)))
+            feed(event(1006,"task_complete",["turn_id":"local","root_turn_id":"outer"]))
+        }
+        book=TokenBatchBook()
+        replayDesktop();replayDesktop(["source":"root"])
+        let paired=book.snapshot(at:1006)
+        check(paired.details.count==1 && paired.knownTotal==100 && paired.aggregateRate==10 && paired.phaseLabel=="已完成","Desktop local identity, outer id and mirror")
+        for change:[String:Any] in [["source":"unknown"],["originator":"other"],["thread_source":"unknown"],["session_id":"other"],
+            ["parent_thread_id":"parent"],["forked_from_id":"fork"],["source":["subagent":"guardian_review"],"parent_thread_id":"parent"]] {
+            book=TokenBatchBook();replayDesktop(change)
+            check(book.snapshot(at:1006).details.isEmpty,"unverified Desktop or child")
+        }
+        for (local,outer) in [("local","other"),("other","outer"),("local","local")] {
+            book=TokenBatchBook();replayDesktop(local:local,outer:outer)
+            let rejected=book.snapshot(at:1006)
+            check(rejected.aggregateRate==nil && rejected.knownTotal==nil && rejected.phaseLabel != "已完成","conflicting Desktop pair")
+        }
         if CommandLine.arguments.count==2 {
             // Optional local sanitized fixture. Never search user session directories.
             let data=try Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[1]))

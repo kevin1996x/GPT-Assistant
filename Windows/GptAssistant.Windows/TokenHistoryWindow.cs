@@ -11,7 +11,7 @@ using GptAssistant.Core;
 namespace GptAssistant.Windows;
 
 /// <summary>Independent native statistics window; opening it never changes card triggers.</summary>
-internal sealed class TokenHistoryWindow : Window
+internal sealed class TokenHistoryWindow : ToolPanelWindow
 {
     private TokenHistory? _history;
     private Func<int,PlusExhaustionSummary?>? _plusSummary;
@@ -25,6 +25,11 @@ internal sealed class TokenHistoryWindow : Window
     private StackPanel? _plusSection;
     private TextBlock? _plusCoverage;
     private readonly Func<bool>? _plusVisible;
+    private Func<int,PlusWindowUsageSummary?>? _windowUsage;
+    private Func<bool>? _windowUsageVisible;
+    private StackPanel? _windowUsageSection;
+    private TextBlock? _windowUsageTotals,_windowUsageRows;
+    private int _windowUsageDays=7;
     private readonly TextBlock _average=Text("",12,true);
     private int _averageDays=7;
     private readonly Func<int,bool>? _saveAverageDays;
@@ -45,11 +50,11 @@ internal sealed class TokenHistoryWindow : Window
     private readonly bool _dailyRequested;
 
     public TokenHistoryWindow(TokenHistory? history, Func<int,PlusExhaustionSummary?>? plusSummary = null,
-        SubscriptionDate? billingDate = null, Func<SubscriptionDate?,bool>? saveBillingDate = null, Func<int?>? resetCredits = null, string theme="system", string profile="remielle", bool dailyRequested=false,TokenChartOptions? chartOptions=null,Func<TokenChartOptions,bool>? saveOptions=null,Func<bool>? plusVisible=null,int averageDays=7,Func<int,bool>? saveAverageDays=null)
+        SubscriptionDate? billingDate = null, Func<SubscriptionDate?,bool>? saveBillingDate = null, Func<int?>? resetCredits = null, string theme="system", string profile="remielle", bool dailyRequested=false,TokenChartOptions? chartOptions=null,Func<TokenChartOptions,bool>? saveOptions=null,Func<bool>? plusVisible=null,int averageDays=7,Func<int,bool>? saveAverageDays=null,Func<int,PlusWindowUsageSummary?>? windowUsage=null,Func<bool>? windowUsageVisible=null)
     {
         _averageDays=averageDays is 7 or 30 or 60 or 90?averageDays:7;_saveAverageDays=saveAverageDays;
         _options=(chartOptions??new()).Normalize();_days=_options.Days;_saveOptions=saveOptions;_plusVisible=plusVisible;
-        _dailyRequested=dailyRequested||history is not null;
+        _dailyRequested=dailyRequested||history is not null;_windowUsage=windowUsage;_windowUsageVisible=windowUsageVisible;
         _history = history; _plusSummary = plusSummary; _billingDate = billingDate; _saveBillingDate = saveBillingDate; _resetCredits=resetCredits;
         Title = "RemiMate · 统计与套餐"; Width = 650; Height = 590; MinWidth = 500; MinHeight = 410;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -57,9 +62,9 @@ internal sealed class TokenHistoryWindow : Window
         var layout = new StackPanel { Margin = new Thickness(22, 17, 22, 18) };
 
         var top = new StackPanel();
-        top.Children.Add(Text("统计与套餐", 22, true));
+        PanelInformation.Add(top,"统计与套餐",StatisticsLabels.Reference,_colors,Text("统计与套餐",22,true));
         if(_dailyRequested)
-            PanelInformation.Add(top,"Token 消耗图","输入+输出（缓存、推理不重复），非配额或费用。仅本机有界记录：最多48文件、每尾1 MiB、合计24 MiB。未知不等于0。",_colors);
+            PanelInformation.Add(top,"Token 消耗图","输入+输出（缓存、推理不重复）。未知不等于0。"+StatisticsLabels.Reference+" 本机有界读取：最多48文件、每尾1 MiB、合计24 MiB。",_colors);
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 9) };
         var seven = new RadioButton { Content = "近 7 天", GroupName = "TokenRange", IsChecked = _days==7,
@@ -96,7 +101,7 @@ internal sealed class TokenHistoryWindow : Window
         if (_plusSummary is not null)
         {
             _plusSection=new StackPanel();
-            _plusCoverage=PanelInformation.Add(_plusSection,"Plus 5 小时触底","",_colors);
+            _plusCoverage=PanelInformation.Add(_plusSection,StatisticsLabels.PlusCount,"",_colors);
             _plus.Foreground = _colors.Muted; _plus.Margin = new Thickness(0, 0, 0, 8);
             _plusSection.Children.Add(_plus);
             var averageLine=new WrapPanel {Margin=new Thickness(0,0,0,8)};
@@ -108,6 +113,19 @@ internal sealed class TokenHistoryWindow : Window
             _average.VerticalAlignment=VerticalAlignment.Center;averageLine.Children.Add(_average);_plusSection.Children.Add(averageLine);
             averageRange.SelectionChanged+=(_,_)=>{if(averageRange.SelectedItem is int n){_averageDays=n;_saveAverageDays?.Invoke(n);Draw();}};
             top.Children.Add(_plusSection);
+        }
+        if(_windowUsage is not null)
+        {
+            _windowUsageSection=new StackPanel {Margin=new Thickness(0,4,0,10)};
+            PanelInformation.Add(_windowUsageSection,StatisticsLabels.PlusUsage,"只统计已触底的 Plus 5 小时窗口，每窗一次，未触底不纳入。Token 为本机可读记录中的实际消耗；其他设备、日志缺失或部分观察可能偏低，显示部分或未知。均值只计有效数值样本；无样本/— 不表示0，0是明确读取的0。"+StatisticsLabels.Reference+"",_colors);
+            var range=new ComboBox{ItemsSource=new[]{7,30,60,90},SelectedItem=7,MinWidth=70,Margin=new Thickness(0,0,7,6)};
+            AutomationProperties.SetName(range,"触底前 Token 统计天数");
+            var line=new WrapPanel();line.Children.Add(new TextBlock{Text="近",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,6,0)});
+            line.Children.Add(range);line.Children.Add(new TextBlock{Text="天",VerticalAlignment=VerticalAlignment.Center});_windowUsageSection.Children.Add(line);
+            _windowUsageTotals=Text("",14,true);_windowUsageRows=Text("",12);
+            _windowUsageSection.Children.Add(_windowUsageTotals);_windowUsageSection.Children.Add(_windowUsageRows);
+            range.SelectionChanged+=(_,_)=>{if(range.SelectedItem is int d){_windowUsageDays=d;RefreshWindowUsage();}};
+            top.Children.Add(_windowUsageSection);
         }
         if (_resetCredits is not null)
         {
@@ -157,9 +175,23 @@ internal sealed class TokenHistoryWindow : Window
     }
     public void UpdateBillingDate(SubscriptionDate? date){_billingDate=date;_billingControl?.UpdateSavedDate(date);}
 
+    private void RefreshWindowUsage()
+    {
+        if(_windowUsageSection==null)return;
+        bool visible=_windowUsageVisible?.Invoke()??true;
+        _windowUsageSection.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+        var summary=visible?_windowUsage?.Invoke(_windowUsageDays):null;
+        _windowUsageTotals!.Text=!visible?"":summary?.Average is decimal amount?
+            "平均 "+amount.ToString("#,0.#",CultureInfo.InvariantCulture)+" Token · "+summary.Samples+" / "+summary.Windows.Count+" 个有效样本":
+            "平均 未知 · 0 个有效样本";
+        _windowUsageRows!.Text=!visible?"":summary?.Windows.Count>0?
+            string.Join("\n",summary.Windows.Reverse().Select(w=>w.Completed.ToLocalTime().ToString("MM/dd HH:mm")+" · "+(w.Tokens is long n?TokenBatch.FormatTotal(n)+" Token":"未知")+"（本机部分）")):
+            "暂无已确认记录";
+    }
     private void Draw()
     {
         _rows.Children.Clear();
+        RefreshWindowUsage();
         bool showPlus=_plusSummary is not null&&(_plusVisible?.Invoke()??true);
         var plus=showPlus?_plusSummary!(_days):null;
         if(_plusSection is not null)_plusSection.Visibility=showPlus?Visibility.Visible:Visibility.Collapsed;
@@ -170,7 +202,7 @@ internal sealed class TokenHistoryWindow : Window
             _plus.Text=string.Join(" · ",spans.Select((n,i)=>(n==1?"今日":n+" 天")+" "+Observed(summaries[i])));
             var average=summaries[Array.IndexOf(spans,_averageDays)];
             _average.Text=(average?.ObservedDailyAverageLabel??"—")+(average?.ObservedDailyAverage is not null?" 次/日":"");
-            if(_plusCoverage!=null)_plusCoverage.Text="仅当前已验证 Plus 的本机观察，每 5 小时窗口计一次；未知非0。日均 = 触底次数 ÷ 有效观察日（0 纳入，未知不纳入；无观察显示 —）。\n已观察天数："+string.Join(" · ",spans.Select((n,i)=>(n==1?"今日":n+" 天")+" "+(summaries[i]?.ObservedDays??0)+"/"+n));
+            if(_plusCoverage!=null)_plusCoverage.Text="仅当前已验证 Plus 的本机观察，每 5 小时窗口计一次；未知非0。日均 = 触底次数 ÷ 有效观察日（0 纳入，未知不纳入；无观察显示 —）。"+StatisticsLabels.Reference+"\n已观察天数："+string.Join(" · ",spans.Select((n,i)=>(n==1?"今日":n+" 天")+" "+(summaries[i]?.ObservedDays??0)+"/"+n));
         }
         else { _plus.Text="";_average.Text="";if(_plusCoverage!=null)_plusCoverage.Text=""; }
 
@@ -193,7 +225,7 @@ internal sealed class TokenHistoryWindow : Window
             }
             if((_dailyRequested||showPlus)&&_rows.Children.Count==0)_rows.Children.Add(Text("暂无记录",13));
             if(_dailyRequested)_rows.Children.Add(Text("请检查本地会话目录与权限。",12));
-            else if(!showPlus&&_resetCredits is null&&_saveBillingDate is null)_rows.Children.Add(Text("暂无可显示的统计。",13));
+            else if(!showPlus&&_windowUsageSection?.Visibility!=Visibility.Visible&&_resetCredits is null&&_saveBillingDate is null)_rows.Children.Add(Text("暂无可显示的统计。",13));
             return;
         }
         var buckets=TokenChartModel.Buckets(_history.Days,_days,_options.Weekly);
@@ -251,7 +283,7 @@ internal sealed class TokenHistoryWindow : Window
     public void RefreshAccountDetails()
     {
         if (_resetCredits is not null) RefreshCredits();
-        if (_plusSummary is not null) Draw();
+        if (_plusSummary is not null || _windowUsage is not null) Draw();
     }
 
     private void ClearHistory()
@@ -259,6 +291,10 @@ internal sealed class TokenHistoryWindow : Window
         _history=null; _plusSummary=null; _saveBillingDate=null; _billingDate=null; _resetCredits=null;
         _plotNeedsRecentEnd=false;_plotScroll.Content=null;_plotScroll.Visibility=Visibility.Collapsed;
         _rows.Children.Clear(); _total.Text=""; _plus.Text=""; _billingControl?.ClearDisplay(); _credits.Text="";
+        _windowUsage=null;_windowUsageVisible=null;
+        if(_windowUsageSection is not null)_windowUsageSection.Visibility=Visibility.Collapsed;
+        if(_windowUsageTotals is not null)_windowUsageTotals.Text="";
+        if(_windowUsageRows is not null)_windowUsageRows.Text="";
     }
 }
 
@@ -356,7 +392,7 @@ internal sealed class BillingDateControl : StackPanel
 }
 
 /// Manual subscription date only, no query/inference or session consent dependency.
-internal sealed class SubscriptionDateWindow : Window
+internal sealed class SubscriptionDateWindow : ToolPanelWindow
 {
     private readonly BillingDateControl _editor;
     public void UpdateBillingDate(SubscriptionDate? date)=>_editor.UpdateSavedDate(date);

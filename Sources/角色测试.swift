@@ -8,13 +8,13 @@ func checkProfiles(_ dir:URL, _ card:Card, _ renderer:MotionPanel, _ canvas:NSRe
     card.profileChanged={ pet in renderer.switchTo(pet);changed+=1 }
     for (index,pet) in PetProfile.allCases.enumerated(){
         let menu=card.appearanceMenu()
-        let sub=menu.items.first{$0.title=="匹配桌宠"}!.submenu!
+        let sub=menu.items.first{$0.title=="外观与桌宠"}!.submenu!.items.first{$0.title=="匹配桌宠"}!.submenu!
         precondition(sub.items.count==2 && sub.items[1].title=="小白")
         let variants=sub.items[1].submenu!
         precondition(variants.items.count==3)
         (index==0 ? sub:variants).performActionForItem(at:index==0 ? 0:index-1)
         precondition(PetProfile.read(prefs)==pet && renderer.profile==pet)
-        let selection=card.appearanceMenu().items.first{$0.title=="匹配桌宠"}!.submenu!
+        let selection=card.appearanceMenu().items.first{$0.title=="外观与桌宠"}!.submenu!.items.first{$0.title=="匹配桌宠"}!.submenu!
         precondition(selection.items[index==0 ? 0:1].state == .on)
         if index>0 {precondition(selection.items[1].submenu!.items[index-1].state == .on)}
         precondition(PetSilhouette.contains(center,in:canvas,profile:pet))
@@ -40,7 +40,7 @@ func checkProfiles(_ dir:URL, _ card:Card, _ renderer:MotionPanel, _ canvas:NSRe
         renderer.checkProfile(dir)
     }
     precondition(changed==3)
-    card.appearanceMenu().items.first{$0.title=="匹配桌宠"}!.submenu!.performActionForItem(at:0)
+    card.appearanceMenu().items.first{$0.title=="外观与桌宠"}!.submenu!.items.first{$0.title=="匹配桌宠"}!.submenu!.performActionForItem(at:0)
     precondition(changed==4 && renderer.profile == .remielle)
     precondition(Atlas(.a,base:dir)==nil)
     precondition([19,20,39,40].map(QuotaTint.forRemaining)==[.red,.yellow,.yellow,.green])

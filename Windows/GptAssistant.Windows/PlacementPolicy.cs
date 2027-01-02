@@ -76,6 +76,17 @@ internal static class PlacementPolicy
         // No safe head/side/below position: suppress card rather than cover probe/message.
         return null;
     }
+    // Card geometry must fit in full after its content has been measured.
+    // Legacy Place may shrink to a tiny work area or use an overlapping corner.
+    // Suppress the whole card rather than silently crop its final rows.
+    internal static PixelRect? PlaceFullCard(PixelRect work,PixelRect? pet,int width,int height,bool native,bool headOccupied,int margin)
+    {
+        PixelRect? candidate=native&&pet is PixelRect anchor
+            ?PlaceAvoidingProbe(work,anchor,width,height,headOccupied,margin)
+            :Place(work,pet,width,height,headOccupied,margin);
+        return candidate is PixelRect bounds&&bounds.Width==width&&bounds.Height==height&&work.Contains(bounds)&&
+            (pet is not PixelRect p||!bounds.Intersects(p))?bounds:null;
+    }
     public static PixelRect Place(PixelRect work, PixelRect? pet, int width, int height, bool headOccupied, int margin)
     {
         margin = Math.Max(0, Math.Min(margin, Math.Min(work.Width, work.Height) / 4));
@@ -130,14 +141,14 @@ internal sealed class ClickFilter
 
 // All synchronous native dialogs can re-enter the dispatcher. Preserve the
 // existing card layout and expiry until the outermost dialog has closed.
-internal sealed class ModalInteraction
+internal sealed class ModalInteraction(Func<IDisposable>? onEnter=null)
 {
     private int depth;
     internal bool Active=>depth>0;
     internal T Run<T>(Func<T> show,Action onClosed)
     {
         depth++;
-        try{return show();}
+        try{using var suspension=depth==1?onEnter?.Invoke():null;return show();}
         finally{depth--;onClosed();}
     }
 }

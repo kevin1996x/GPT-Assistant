@@ -46,9 +46,9 @@ public sealed record TokenRate(double TokensPerSecond,DateTimeOffset Start,DateT
 public readonly record struct GenerationTotals(double Output,double Seconds,bool Incomplete=false)
 {
     public double? Average=>Seconds>0&&double.IsFinite(Seconds)&&Output/Seconds is >0 and <=10000?Output/Seconds:null;
-    public static string Label(double speed,bool partial,bool compact=false)
+    public static string Label(double speed,bool partial,bool compact=false,bool card=false)
     {
-        string prefix=compact?(partial?"均* ":"均 "):(partial?"部分平均 ":"平均 ");
+        string prefix=(compact||card)?(partial?"均* ":"均 "):(partial?"部分平均 ":"平均 ");
         return prefix+(speed<.5?"<1":"≈"+Math.Round(speed,MidpointRounding.AwayFromZero).ToString(CultureInfo.InvariantCulture))+(compact?" /s":" tok/s");
     }
 }
@@ -86,10 +86,11 @@ public sealed record TokenBatch(IReadOnlyList<TokenTask> Tasks,long? Total,bool 
         return (partial?"≥":"")+text;
     }
     private bool Finished=>Tasks.Count>0&&Tasks.All(t=>t.End.HasValue);
-    private const string AverageNote="有效阶段输出（含推理）÷各任务有效生成秒数之和，含请求开销，排除工具和等待。均* 表示部分平均。";
+    private const string AverageNote="有效阶段输出（含推理）÷各任务有效生成秒数之和，含请求开销，排除工具和等待。均* 表示部分平均：只有有效生成区间计入平均速度。";
     public string Label=>Tasks.Count==0?"Token --":ShortAmount(Total,Partial)+" tok · "+
         (Finished?(Rate is double mean?GenerationTotals.Label(mean,RatePartial,true):"— /s"):Rate is double rate?"≈"+Math.Round(rate).ToString(CultureInfo.InvariantCulture)+" /s"+(RatePartial?"*":""):
           Tasks.Where(x=>x.End==null).All(x=>x.Phase==TokenPhase.Paused)?"暂停":"— tok/s");
+    public string CardSpeedLabel=>Finished&&Rate is double mean?GenerationTotals.Label(mean,RatePartial,card:true):SpeedLabel;
     public string SpeedLabel=>Tasks.Count==0?"— tok/s":
         Finished?(Rate is double mean?GenerationTotals.Label(mean,RatePartial):"— tok/s"):
         Rate is double rate?"≈"+Math.Round(rate).ToString(CultureInfo.InvariantCulture)+" tok/s"+(RatePartial?"*":""):
@@ -203,6 +204,8 @@ public sealed class TokenMeter
     }
     public void ClassifyMetadata(JsonElement p,bool completeInitialSequence)
     {
+        scope.Classify(p);
+        if(scope.Excluded)subagent=true;
         bool independent=QuotaJson.Get(p,"forked_from_id").ValueKind is JsonValueKind.Undefined or JsonValueKind.Null &&
             QuotaJson.Get(p,"parent_thread_id").ValueKind is JsonValueKind.Undefined or JsonValueKind.Null;
         ClassifySource(QuotaJson.Get(p,"source"),completeInitialSequence&&independent);
@@ -211,11 +214,7 @@ public sealed class TokenMeter
             sessionKey=new Guid(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("session:"+id)).AsSpan(0,16));
     }
     private static string? Id(JsonElement p,string name)=>QuotaJson.Text(p,name,256);
-    private static bool Root(JsonElement p,string id)
-    {
-        var r=QuotaJson.Get(p,"root_turn_id");
-        return r.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null || r.ValueKind==JsonValueKind.String&&r.GetString()==id;
-    }
+    private DesktopTurnScope scope=new();
     private TokenTask Snapshot(DateTimeOffset stamp)=>new(key,started,ended,stamp,display.Current?tokens:null,partial,display.Speed?rate:null,phase,sessionKey,conversationTotal,rootSource,reliableEnd){Generation=generation};
     private void MarkPartial(){partial=true;invalidSegment=true;rate=null;}
     public IReadOnlyList<TokenTask> Retire(DateTimeOffset now)
@@ -265,11 +264,14 @@ public sealed class TokenMeter
             return result;
         }
         if(subagent)return result;
+        if(!scope.Accepts(type,p))
+        {
+            if(Active){previous=null;conversationTotal=null;unsafeTask=true;MarkPartial();result.Add(Snapshot(stamp));}
+            return result;
+        }
         if(Active&&stamp<started){previous=null;conversationTotal=null;MarkPartial();return new[]{Snapshot(lastStamp)};}
         if(type=="event_msg"&&kind=="task_started"&&id!=null)
         {
-            if(!Root(p,id))
-            {if(Active){previous=null;conversationTotal=null;unsafeTask=true;MarkPartial();result.Add(Snapshot(stamp));}return result;}
             if(Active&&id==turn)return result;
             bool overlap=Active;
             if(overlap)result.AddRange(Retire(stamp));
@@ -288,7 +290,7 @@ public sealed class TokenMeter
             if(cumulative.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)return result;
             if(!TokenUsage.TryRead(cumulative,out var total))
             {previous=null;conversationTotal=null;return Invalidate(stamp);}
-            if(Active&&id!=null&&(id!=turn||!Root(p,id))){previous=null;conversationTotal=null;unsafeTask=true;MarkPartial();return new[]{Snapshot(stamp)};}
+            if(Active&&id!=null&&id!=turn){previous=null;conversationTotal=null;unsafeTask=true;MarkPartial();return new[]{Snapshot(stamp)};}
             if(Active&&unsafeTask){previous=null;conversationTotal=null;return result;}
             if(Active&&stamp<lastStamp){previous=null;conversationTotal=null;MarkPartial();return new[]{Snapshot(lastStamp)};}
             var old=previous;previous=total;
@@ -330,7 +332,7 @@ public sealed class TokenMeter
             result.Add(Snapshot(stamp));return result;
         }
         if(!Active)return result;
-        if(id!=null&&(id!=turn||!Root(p,id))){if(type=="event_msg"){previous=null;conversationTotal=null;unsafeTask=true;MarkPartial();result.Add(Snapshot(stamp));}return result;}
+        if(id!=null&&id!=turn){if(type=="event_msg"){previous=null;conversationTotal=null;unsafeTask=true;MarkPartial();result.Add(Snapshot(stamp));}return result;}
         if(stamp<lastStamp){MarkPartial();return new[]{Snapshot(lastStamp)};}
         lastStamp=stamp;
         if(type=="turn_context"&&id==turn)

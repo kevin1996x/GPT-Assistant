@@ -119,7 +119,7 @@ public static class PortableUpdate
     public static void ValidateManualArchive(string archive,ReleaseVersion target,UpdatePlatform platform,CancellationToken cancellation=default)
     {
         cancellation.ThrowIfCancellationRequested();
-        if(platform is not (UpdatePlatform.WindowsX64 or UpdatePlatform.WindowsArm64))throw new InvalidDataException("Not a Windows release");
+        if(platform is not (UpdatePlatform.WindowsX64 or UpdatePlatform.WindowsArm64 or UpdatePlatform.WindowsX64Lite))throw new InvalidDataException("Not a Windows release");
         using var input=OpenManualArchive(archive);
         using var zip=new ZipArchive(input,ZipArchiveMode.Read);
         var plan=Plan(zip,requireWorker:false);
@@ -143,7 +143,7 @@ public static class PortableUpdate
         {
             using var image=new System.Reflection.PortableExecutable.PEReader(new MemoryStream(bytes,false));
             var headers=image.PEHeaders;
-            var machine=platform==UpdatePlatform.WindowsX64?
+            var machine=platform is UpdatePlatform.WindowsX64 or UpdatePlatform.WindowsX64Lite?
                 System.Reflection.PortableExecutable.Machine.Amd64:System.Reflection.PortableExecutable.Machine.Arm64;
             if(headers.CoffHeader.Machine!=machine||
                 headers.PEHeader?.Magic!=System.Reflection.PortableExecutable.PEMagic.PE32Plus||
@@ -154,6 +154,12 @@ public static class PortableUpdate
         }
         catch(Exception error) when(error is BadImageFormatException or ArgumentOutOfRangeException or OverflowException)
         {throw new InvalidDataException("Main executable is not a valid PE",error);}
+        var config=plan.SingleOrDefault(item=>item.Name.Equals("GptAssistant.Windows.runtimeconfig.json",StringComparison.OrdinalIgnoreCase));
+        if(config.Entry is null||config.Directory||config.Entry.Length is <1 or >65536)
+            throw new InvalidDataException("Missing runtime configuration");
+        byte[] metadata=new byte[(int)config.Entry.Length];
+        using(var source=config.Entry.Open()){source.ReadExactly(metadata);if(source.ReadByte()!=-1)throw new InvalidDataException("Runtime configuration length");}
+        RuntimeEdition.Validate(platform,metadata,plan.Where(item=>!item.Directory&&item.Entry.Length>0).Select(item=>item.Name));
         cancellation.ThrowIfCancellationRequested();
     }
 

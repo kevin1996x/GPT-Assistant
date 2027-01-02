@@ -1,18 +1,58 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text;
+using System.Linq;
 using Microsoft.Win32;
 using GptAssistant.Core;
 
 namespace GptAssistant.Windows;
 
+// Keep settings and public-cache reads strictly bounded on the same opened
+// file. A concurrent size change or a reparse target is rejected.
+internal static class BoundedLocalText
+{
+    internal static string? Read(string path,int maximum)
+    {
+        try
+        {
+            var attributes=File.GetAttributes(path);
+            if((attributes&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)return null;
+            using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+            if(stream.Length>maximum)return null;
+            var bytes=new byte[(int)stream.Length];
+            stream.ReadExactly(bytes);
+            if(stream.ReadByte()!=-1)return null;
+            int offset=bytes.AsSpan().StartsWith(new byte[]{0xef,0xbb,0xbf})?3:0;
+            return new UTF8Encoding(false,true).GetString(bytes,offset,bytes.Length-offset);
+        }
+        catch{return null;}
+    }
+}
+internal static class StatisticsLabels
+{
+    public const string PlusCount="Plus 5 小时触底次数";
+    public const string PlusUsage="Plus 5 小时触底用量";
+    public const string Reference="统计基于本机可读取的记录，可能存在遗漏或估算偏差，仅供参考，不代表官方准确用量及套餐扣减。";
+}
 internal sealed record StatisticsOptions
 {
     public bool TaskTokens { get; init; }
     public bool DailyTokens { get; init; }
     public bool PlusExhaustions { get; init; }
+    public bool PlusWindowUsage { get; init; }
+    public bool TokenDetails { get; init; }
     public bool ResetCredits { get; init; }
     public bool BillingDate { get; init; }
+    public bool ResetNotices { get; init; }
+    internal StatisticsOptions RevocationsOnly(StatisticsOptions requested)=>new()
+    {
+        TaskTokens=TaskTokens&&requested.TaskTokens,DailyTokens=DailyTokens&&requested.DailyTokens,
+        PlusExhaustions=PlusExhaustions&&requested.PlusExhaustions,PlusWindowUsage=PlusWindowUsage&&requested.PlusWindowUsage,
+        TokenDetails=TokenDetails&&requested.TokenDetails,ResetCredits=ResetCredits&&requested.ResetCredits,
+        BillingDate=BillingDate&&requested.BillingDate,ResetNotices=ResetNotices&&requested.ResetNotices
+    };
+    // Ignore the legacy manual IP checkbox; the feature requires fresh consent each query.
 }
 
 internal sealed record AppSettings
@@ -33,15 +73,27 @@ internal sealed record AppSettings
     public bool Floating { get; init; } = true;
     public string RuntimeMode { get; init; } = RunMode.Independent;
     public bool AutoCheckUpdates { get; init; }
+    public bool OpenAIStatusReminders { get; init; }
+    public bool ResetNoticeQueryAuthorized { get; init; }
+    public int ResetNoticeQueryConsentVersion { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool EffectiveResetNoticeQuery=>ResetNoticeManualConsent.Granted(ResetNoticeQueryAuthorized,ResetNoticeQueryConsentVersion);
     public long LastUpdateCheckUnix { get; init; }
     public string? CodexCli { get; init; }
     public SubscriptionDate? BillingDate { get; init; }
+    // Display-only preference: independent of the statistics module, session
+    // permission, online quota and numeric Token collection.
+    public bool ShowBillingDateOnCard {get;init;}=true;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public SubscriptionDate? CardBillingDate=>ShowBillingDateOnCard&&BillingDate is {IsValid:true} date?date:null;
     [System.Text.Json.Serialization.JsonIgnore]
     public StatisticsOptions EffectiveStatistics => Statistics with
     {
         TaskTokens=Statistics.TaskTokens && Privacy.Sessions,
         DailyTokens=Statistics.DailyTokens && Privacy.Sessions,
         PlusExhaustions=Statistics.PlusExhaustions && Privacy.Online,
+        PlusWindowUsage=Statistics.PlusWindowUsage && Privacy.Online && Privacy.Sessions,
+        TokenDetails=Statistics.TokenDetails && Privacy.Sessions,
         ResetCredits=Statistics.ResetCredits && Privacy.Online
     };
     private static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GPT Assistant");
@@ -51,10 +103,18 @@ internal sealed record AppSettings
         string filePath=Path.Combine(folder,"settings.json");
         try
         {
-            if (!File.Exists(filePath) || new FileInfo(filePath).Length > 32768) return new();
-            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(filePath)) ?? new();
+            if(BoundedLocalText.Read(filePath,32768) is not string json)return new();
+            var settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new();
+            using var parsed=JsonDocument.Parse(json);
+            var grants=parsed.RootElement.EnumerateObject().Where(p=>p.NameEquals(nameof(ResetNoticeQueryAuthorized))).ToArray();
+            var versions=parsed.RootElement.EnumerateObject().Where(p=>p.NameEquals(nameof(ResetNoticeQueryConsentVersion))).ToArray();
+            bool validManual=grants.Length==1&&grants[0].Value.ValueKind==JsonValueKind.True&&versions.Length==1&&
+                versions[0].Value.ValueKind==JsonValueKind.Number&&versions[0].Value.TryGetInt32(out var consentVersion)&&
+                consentVersion==ResetNoticeManualConsent.Version;
             return settings with
             {
+                ResetNoticeQueryAuthorized=validManual,
+                ResetNoticeQueryConsentVersion=validManual?ResetNoticeManualConsent.Version:0,
                 Privacy = settings.Privacy ?? new(),
                 Statistics = settings.Statistics ?? new(),
                 TokenChart=(settings.TokenChart??new()).Normalize(),

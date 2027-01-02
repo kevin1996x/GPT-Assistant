@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// A billing date entered by the user, never inferred from quota window resets.
 enum SubscriptionDateKind:String,Codable {
@@ -56,6 +57,16 @@ struct SubscriptionDate:Equatable,Codable {
         return Self.dayNumber(year,month,day)-Self.dayNumber(current.year,current.month,current.day)
     }
 
+    /// Compact manually-entered date, independent of the quota/account and task log.
+    func cardPresentation(now:Date=Date(),timeZone:TimeZone = .current)->SubscriptionDateCardPresentation? {
+        guard let current=Self.fields(now,timeZone:timeZone) else{return nil}
+        let delta=Self.dayNumber(year,month,day)-Self.dayNumber(current.year,current.month,current.day)
+        let civil=(year==current.year ? "":"\(year)年")+"\(month)月\(day)日"
+        let date=(kind == .expiry ? "到期 ":"续费 ")+civil
+        let remaining=delta==0 ? "今天":delta>0 ? "剩余\(delta)天":"已过\(-delta)天"
+        return SubscriptionDateCardPresentation(date:date,remaining:remaining)
+    }
+
     /// Date picker bridge only; noon avoids most non-existent local midnights.
     /// The persisted value itself never uses this instant.
     func pickerDate(timeZone:TimeZone = .current)->Date? {
@@ -96,6 +107,27 @@ struct SubscriptionDate:Equatable,Codable {
     }
 }
 
+struct SubscriptionDateCardPresentation:Equatable {
+    let date:String,remaining:String
+    var text:String {date+" · "+remaining}
+}
+
+/// Independent display preference; absence migrates to ON, but malformed
+/// values never silently enable a row. Hiding leaves the manual date intact.
+enum SubscriptionDateCardPreference {
+    static let key="SubscriptionDate.cardDisplay.v1"
+    static func enabled(_ defaults:UserDefaults)->Bool {
+        guard let raw=defaults.object(forKey:key) else{return true}
+        guard let number=raw as? NSNumber,CFGetTypeID(number)==CFBooleanGetTypeID() else{return false}
+        return number.boolValue
+    }
+    static func toggle(_ defaults:UserDefaults) {
+        let next = !enabled(defaults)
+        defaults.removeObject(forKey:key)
+        defaults.set(next,forKey:key)
+    }
+}
+
 final class SubscriptionDateStore {
     static let key="SubscriptionDate.manual.v1"
     private let defaults:UserDefaults
@@ -104,6 +136,9 @@ final class SubscriptionDateStore {
     func load()->SubscriptionDate? {
         guard let data=defaults.data(forKey:Self.key),data.count<=256 else{return nil}
         return try? JSONDecoder().decode(SubscriptionDate.self,from:data)
+    }
+    func cardDate()->SubscriptionDate? {
+        SubscriptionDateCardPreference.enabled(defaults) ? load():nil
     }
     func save(_ value:SubscriptionDate) {
         if let data=try? JSONEncoder().encode(value) {

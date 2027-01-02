@@ -5,6 +5,8 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Reflection;
+using System.Reflection.PortableExecutable;
+using GptAssistant.Core;
 using Microsoft.Win32.SafeHandles;
 
 namespace GptAssistant.Windows;
@@ -81,21 +83,46 @@ internal static class PublisherTrust
         finally { handle?.Dispose(); }
     }
 
-    private static string[] OfficialStoreCliPaths()
+    public static CodexPackage[] CurrentUserPackages()
     {
-        const string family = "OpenAI.Codex_2p2nqsd0c76g0";
         try
         {
             var manager = new global::Windows.Management.Deployment.PackageManager();
-            return manager.FindPackagesForUser(string.Empty, family)
-                .Where(package => string.Equals(package.Id.FamilyName, family, StringComparison.Ordinal) &&
-                    string.Equals(package.Id.Name, "OpenAI.Codex", StringComparison.Ordinal) &&
-                    package.SignatureKind == global::Windows.ApplicationModel.PackageSignatureKind.Store &&
-                    package.Status.VerifyIsOK())
-                .Select(package => Path.GetFullPath(Path.Combine(package.InstalledLocation.Path, "app", "resources", "codex.exe")))
+            // Empty SID restricts the lookup to the current user's registrations.
+            return manager.FindPackagesForUser(string.Empty, CodexPackage.FamilyName)
+                .Select(p => new CodexPackage(p.Id.Name, p.Id.FamilyName, p.Id.PublisherId, p.Id.FullName,
+                    Path.Combine(p.InstalledLocation.Path, "app", "resources", "codex.exe"),
+                    p.SignatureKind == global::Windows.ApplicationModel.PackageSignatureKind.Store && !p.IsDevelopmentMode,
+                    p.Status.VerifyIsOK(), p.Id.Architecture == global::Windows.System.ProcessorArchitecture.X64))
                 .ToArray();
         }
-        catch { return Array.Empty<string>(); }
+        catch { return []; }
+    }
+
+    private static string[] OfficialStoreCliPaths() =>
+        CurrentUserPackages().Where(p => p.Official).Select(p => p.Path).ToArray();
+
+    public static bool Missing(string path)
+    {
+        try { File.GetAttributes(path); return false; }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException) { return true; }
+        catch { return false; } // access denied or indeterminate never redirects
+    }
+
+    public static FileStream? OpenQuotaCli(string path, bool replacement)
+    {
+        var file = OpenVerified(path, cli: true);
+        if (file is null || !replacement) return file;
+        try
+        {
+            using var image = new PEReader(file, PEStreamOptions.LeaveOpen);
+            if (image.PEHeaders.CoffHeader.Machine == Machine.Amd64 &&
+                OfficialStoreCliPaths().Contains(path, StringComparer.OrdinalIgnoreCase)) return file;
+        }
+        catch { }
+        file.Dispose();
+        return null;
     }
 
     // Require a GUI-subsystem image, excluding the console Codex CLI.

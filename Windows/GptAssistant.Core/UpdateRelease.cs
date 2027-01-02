@@ -75,7 +75,7 @@ public static class UpdateRelease
     }
 }
 
-public enum UpdatePlatform { Mac, WindowsX64, WindowsArm64 }
+public enum UpdatePlatform { Mac, WindowsX64, WindowsArm64, WindowsX64Lite }
 
 public sealed class VerifiedUpdateAsset
 {
@@ -158,7 +158,7 @@ public static class UpdateManifest
     private static string Filename(UpdatePlatform platform,ReleaseVersion version)=>$"GPT-Assistant-{version}-"+(platform switch
     {
         UpdatePlatform.Mac=>"macOS-arm64.zip",UpdatePlatform.WindowsX64=>"win-x64.zip",
-        UpdatePlatform.WindowsArm64=>"win-arm64.zip",_=>throw new ArgumentOutOfRangeException(nameof(platform))
+        UpdatePlatform.WindowsArm64=>"win-arm64.zip",UpdatePlatform.WindowsX64Lite=>"win-x64-lite.zip",_=>throw new ArgumentOutOfRangeException(nameof(platform))
     });
     public static VerifiedUpdateAsset? Verify(byte[] manifest,byte[] signature,byte[] publicKey,
         ReleaseVersion release,ReleaseVersion current,int currentBuild,UpdatePlatform platform)
@@ -191,6 +191,23 @@ public static class UpdateManifest
                 if(filename!=Filename(p,version)||bytes is <1 or >500*1024*1024||hash is null||hash.Length!=64||
                    hash.Any(c=>!(c is >= '0' and <= '9'||c is >= 'a' and <= 'f')))return null;
                 if(p==platform)selected=new VerifiedUpdateAsset(version,build,filename,bytes,hash);
+            }
+            // Schema 1 legacy assets stay byte-compatible with old readers.
+            // The optional lite extension is only considered by lite builds.
+            // Never fall back to the full archive on a missing or invalid entry.
+            if(platform==UpdatePlatform.WindowsX64Lite)
+            {
+                if(!seen.Contains(UpdatePlatform.WindowsX64)||
+                   root.EnumerateObject().Count(p=>p.NameEquals("liteAsset"))!=1||
+                   !root.TryGetProperty("liteAsset",out var lite)||lite.ValueKind!=JsonValueKind.Object||
+                   lite.EnumerateObject().Select(p=>p.Name).Distinct(StringComparer.Ordinal).Count()!=lite.EnumerateObject().Count()||
+                   lite.GetProperty("platform").GetString()!="win-x64-lite"||
+                   lite.GetProperty("version").GetString()!=version.ToString())return null;
+                var name=lite.GetProperty("filename").GetString();var hash=lite.GetProperty("sha256").GetString();
+                int bytes=lite.GetProperty("bytes").GetInt32();
+                if(name!=Filename(platform,version)||bytes is <1 or >500*1024*1024||hash is null||hash.Length!=64||
+                   hash.Any(c=>!(c is >= '0' and <= '9'||c is >= 'a' and <= 'f')))return null;
+                return new VerifiedUpdateAsset(version,build,name,bytes,hash);
             }
             return selected;
         }
@@ -285,7 +302,7 @@ public static class UpdateAssetUrl
         if(path.Length!=7||path[1]!="kevin1996x"||path[2]!="GPT-Assistant"||path[3]!="releases"||path[4]!="download"||
             !path[5].StartsWith("v",StringComparison.Ordinal)||ReleaseVersion.Parse(path[5][1..]) is not ReleaseVersion version)return false;
         string[] files=["update-manifest.json","update-manifest.sig",$"GPT-Assistant-{version}-macOS-arm64.zip",
-            $"GPT-Assistant-{version}-win-x64.zip",$"GPT-Assistant-{version}-win-arm64.zip"];
+            $"GPT-Assistant-{version}-win-x64.zip",$"GPT-Assistant-{version}-win-arm64.zip",$"GPT-Assistant-{version}-win-x64-lite.zip"];
         return files.Contains(path[6])&&uri.AbsoluteUri==$"https://github.com/{UpdateRelease.Repository}/releases/download/v{version}/{path[6]}";
     }
     public static bool Redirect(Uri from,Uri target)=>Allowed(from)&&Https(target)&&

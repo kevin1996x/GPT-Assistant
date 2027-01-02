@@ -119,12 +119,15 @@ enum BubblePainter {
         tint.setStroke();path.stroke()
     }
     static func draw(_ sample:Sample?,_ style:BubbleStyle,below:Bool=false,pointer:CGFloat?=width/2,side:Int=0,compact:Bool=false,delayed:Bool=false,token:TokenBatchSnapshot?=nil,metrics:Set<TaskMetric>=[.speed],screenPermissionPending:Bool=false,
-                     now:Double=Date().timeIntervalSince1970) {
+                     showsSubscriptionDate:Bool=false,subscriptionDate:SubscriptionDateCardPresentation?=nil,
+                     now:Double=Date().timeIntervalSince1970,bodyWidth:CGFloat=width) {
+        let width=bodyWidth
         NSGraphicsContext.saveGraphicsState()
         defer {NSGraphicsContext.restoreGraphicsState()}
         if side>0 {let t=NSAffineTransform();t.translateX(by:tip,yBy:0);t.concat()}
         if below {let t=NSAffineTransform();t.translateX(by:0,yBy:tip);t.concat()}
-        let bodyHeight=side==0 ? height-tip:(compact ? compactHeight:sideHeight)
+        let baseBodyHeight=side==0 ? height-tip:(compact ? compactHeight:sideHeight)
+        let bodyHeight=baseBodyHeight+(showsSubscriptionDate ? Placement.subscriptionDateRowHeight:0)
         let rect=NSRect(x:0.5,y:0.5,width:width-1,height:bodyHeight-1)
         let radius:CGFloat=compact ? 13:17
         let shape=NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius)
@@ -154,12 +157,21 @@ enum BubblePainter {
         let visible=TaskMetric.allCases.filter{metrics.contains($0)}
         let showMetrics=token != nil && !visible.isEmpty
         let fullMetrics=showMetrics && !compact
+        let font=NSFont.systemFont(ofSize:compact ? 9:10,weight:.medium)
+        func cell(_ metric:TaskMetric)->(String,CGFloat) {
+            let value=token?.cardMetric(metric,short:compact) ?? ""
+            return (value,ceil((value as NSString).size(withAttributes:[.font:font]).width))
+        }
+        let values=showMetrics ? visible.map(cell):[]
+        func required(_ row:[(String,CGFloat)])->CGFloat {row.reduce(0){$0+$1.1+3}}
+        let metricSpace=width-26
+        let wrapVertical=fullMetrics && side != 0 && values.count>1 && width<272 && required(values)>metricSpace
         NSGraphicsContext.saveGraphicsState()
-        if compact || fullMetrics {let t=NSAffineTransform();t.translateX(by:0,yBy:-5);t.concat()}
+        if compact || fullMetrics {let t=NSAffineTransform();t.translateX(by:0,yBy:wrapVertical ? -7:-5);t.concat()}
         symbol(style)
         NSGraphicsContext.restoreGraphicsState()
         let right=width-13
-        let headerY:CGFloat=(compact || fullMetrics) ? 12.5:17.2
+        let headerY:CGFloat=wrapVertical ? 10.5:(compact || fullMetrics) ? 12.5:17.2
         func header(_ value:String,_ x:CGFloat,_ space:CGFloat,_ size:CGFloat,_ tint:NSColor,rightAligned:Bool=false){
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(rect:NSRect(x:x-0.5,y:headerY-10,width:space+1,height:20)).addClip()
@@ -168,9 +180,9 @@ enum BubblePainter {
         }
         let headerSize:CGFloat=compact ? 11:fullMetrics ? 12:14
         let metricsY:CGFloat=29
-        let primaryY:CGFloat=side==0 ? 47:46
+        let primaryY:CGFloat=wrapVertical ? 53:side==0 ? 47:46
         #if REMIMATE_DEMO
-        if fullMetrics && demoBundle {
+        if fullMetrics && !wrapVertical && demoBundle {
             // Check actual AppKit typographic rectangles for mixed CJK and
             // numeric text, not only nominal font sizes. The row positions are
             // independent of the selected metrics, data, and palette.
@@ -186,31 +198,88 @@ enum BubblePainter {
         }
         #endif
         text(usageTitle(sample?.quota?.plan_type),32,headerY,showMetrics && compact ? 62:right-116,headerSize,.semibold,style.ink)
-        if let token,showMetrics {
-            // Card dimensions/placement stay fixed. Full card uses a separate
-            // compact metrics row; narrow fallback uses its first header row.
+        var wrapped=false
+        if showMetrics {
             let x:CGFloat=compact ? 94:13
-            let y:CGFloat=compact ? headerY:metricsY
-            let slot=(right-x)/CGFloat(visible.count)
-            for (index,metric) in visible.enumerated() {
-                let value=token.metricText(metric,short:compact)
-                let origin=x+CGFloat(index)*slot
-                NSGraphicsContext.saveGraphicsState()
-                NSBezierPath(rect:NSRect(x:origin,y:y-6.5,width:slot-1,height:13)).addClip()
-                let available=slot-3
-                let minimumWidth=(value as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:9,weight:.medium)]).width
-                if metric == .speed,token.phaseLabel=="已完成",minimumWidth>available {
-                    // Keep the unit and partial marker visible in the four-column card.
-                    let fit=NSAffineTransform()
-                    fit.translateX(by:origin+1,yBy:0)
-                    fit.scaleX(by:available/minimumWidth,yBy:1)
-                    fit.concat()
-                    text(value,0,y,minimumWidth,9,.medium,style.ink)
-                } else {
-                    text(value,origin+1,y,available,compact ? 9:10,.medium,style.ink)
+            let size:CGFloat=compact ? 9:10
+            let space=right-x
+            let items=values
+            wrapped=compact && items.count>1 && required(items)>space
+            let rows:[[(String,CGFloat)]]
+            if wrapVertical {
+                let split=(1..<items.count).min { lhs,rhs in
+                    max(required(Array(items.prefix(lhs))),required(Array(items.dropFirst(lhs)))) <
+                    max(required(Array(items.prefix(rhs))),required(Array(items.dropFirst(rhs))))
+                }!
+                rows=[Array(items.prefix(split)),Array(items.dropFirst(split))]
+            } else if wrapped {
+                let split=(items.count+1)/2;rows=[Array(items.prefix(split)),Array(items.dropFirst(split))]
+            } else {rows=[items]}
+            for (index,row) in rows.enumerated() {
+                let y:CGFloat=wrapVertical ? (index==0 ? 24:37.5):wrapped ? (index==0 ? 7.5:19.5):(compact ? headerY:metricsY)
+                let gap:CGFloat=3
+                let total=required(row)-gap*CGFloat(row.count)
+                let room=space-gap*CGFloat(row.count)
+                // Leave normal fields at their measured width. Only exceptionally
+                // long values share the remaining width after shorter ones fit.
+                var remaining=room
+                var limit=room
+                for (i,length) in row.map({$0.1}).sorted().enumerated() {
+                    limit=remaining/CGFloat(row.count-i)
+                    if length>=limit {break}
+                    remaining-=length
                 }
-                NSGraphicsContext.restoreGraphicsState()
+                let padding=max(0,room-total)/CGFloat(row.count)
+                var origin=x+1
+                for (value,length) in row {
+                    let scale=min(1,limit/length)
+                    #if REMIMATE_DEMO
+                    if demoBundle && wrapVertical {
+                        precondition(scale>=0.70 && origin+length*scale<=right+1.5,"narrow vertical metric text must fit legibly")
+                    }
+                    #endif
+                    NSGraphicsContext.saveGraphicsState()
+                    let transform=NSAffineTransform()
+                    transform.translateX(by:origin,yBy:y)
+                    transform.scaleX(by:scale,yBy:1)
+                    transform.concat()
+                    text(value,0,0,length,size,.medium,style.ink)
+                    NSGraphicsContext.restoreGraphicsState()
+                    origin+=length*scale+gap+padding
+                }
             }
+        }
+        if showsSubscriptionDate,let subscriptionDate {
+            let y=baseBodyHeight+Placement.subscriptionDateRowHeight/2
+            // Subtle calendar line and theme-adaptive text. A past date is an
+            // ordinary civil-day observation, not a billing failure.
+            let divider=NSBezierPath()
+            divider.move(to:NSPoint(x:13,y:baseBodyHeight-0.5))
+            divider.line(to:NSPoint(x:right,y:baseBodyHeight-0.5))
+            divider.lineWidth=0.7;style.stroke.setStroke();divider.stroke()
+            let calendar=NSBezierPath(roundedRect:NSRect(x:13.5,y:y-4.5,width:9,height:9),xRadius:1.8,yRadius:1.8)
+            calendar.move(to:NSPoint(x:14,y:y-1.4));calendar.line(to:NSPoint(x:22,y:y-1.4))
+            calendar.move(to:NSPoint(x:16,y:y-5.6));calendar.line(to:NSPoint(x:16,y:y-3.3))
+            calendar.move(to:NSPoint(x:20,y:y-5.6));calendar.line(to:NSPoint(x:20,y:y-3.3))
+            calendar.lineWidth=0.95;calendar.lineCapStyle = .round;style.sub.setStroke();calendar.stroke()
+            if width<272 {
+                let dateRoom=right-27-6
+                let dateWidth=ceil((subscriptionDate.date as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:11,weight:.medium)]).width)
+                let remainWidth=ceil((subscriptionDate.remaining as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:11,weight:.regular)]).width)
+                let firstSpace=min(dateRoom,max(dateRoom*0.48,min(dateWidth,dateRoom-remainWidth)))
+                text(subscriptionDate.date,27,y,firstSpace,11,.medium,style.ink)
+                text(subscriptionDate.remaining,27+firstSpace+6,y,dateRoom-firstSpace,11,.regular,style.sub,right:true)
+            } else {
+                text(subscriptionDate.date,27,y,140,11,.medium,style.ink)
+                text(subscriptionDate.remaining,171,y,right-171,11,.regular,style.sub,right:true)
+            }
+            #if REMIMATE_DEMO
+            if demoBundle {
+                let font=NSFont.systemFont(ofSize:11,weight:.medium)
+                let measured=(subscriptionDate.date as NSString).size(withAttributes:[.font:font])
+                precondition(measured.height/2+1<Placement.subscriptionDateRowHeight/2,"subscription date typography has vertical padding")
+            }
+            #endif
         }
         guard let sample=sample else{
             if screenPermissionPending && !(showMetrics && compact) {text("录屏待授权",right-92,headerY+0.5,92,10.5,.regular,style.sub,right:true)}
@@ -226,8 +295,8 @@ enum BubblePainter {
         for (i,q) in [sample.quota?.primary,sample.quota?.secondary].enumerated() {
             let barWidth=compact ? (width-44)/2:right-13
             let x:CGFloat=compact && i==1 ? right-barWidth:13
-            let y:CGFloat=compact ? 29:(fullMetrics ? (i==0 ? primaryY:(side==0 ? 95:88)):(side==0 ? 40+CGFloat(i)*55:37+CGFloat(i)*49))
-            let lineY=compact ? 51:y+(side==0 ? 28:25)
+            let y:CGFloat=compact ? (wrapped ? 33:29):(fullMetrics ? (i==0 ? primaryY:(wrapVertical ? 91:side==0 ? 95:88)):(side==0 ? 40+CGFloat(i)*55:37+CGFloat(i)*49))
+            let lineY=compact ? 51:y+(wrapVertical ? 22.5:side==0 ? 28:25)
             text(q?.label ?? (i==0 ? "短期额度":"长期额度"),x,y,compact ? 36:46,compact ? 10.8:11.8,.semibold,style.ink)
             guard let q=q,let remaining=q.remaining(at:now) else{
                 if compact {text("本次未返回用量",x,lineY,barWidth,10.5,.regular,style.sub)}
@@ -242,8 +311,26 @@ enum BubblePainter {
                 text(detail,x,64,barWidth,10,.regular,style.sub)
             } else {
                 clock(at:lineY,tint:style.sub)
-                text(q.countdown(at:now),27,lineY,right-127,10.5,.regular,style.sub)
-                text(detail,right-92,lineY,92,10.5,.regular,style.sub,right:true)
+                let countdown=q.countdown(at:now)
+                if width<272 {
+                    let measured=ceil((detail as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:10.5)]).width)
+                    let trailing=min(92,max(56,measured+2))
+                    let leading=right-27-trailing-6
+                    #if REMIMATE_DEMO
+                    if demoBundle {
+                        let f=NSFont.systemFont(ofSize:9)
+                        let a=("6天23小时59分后重置" as NSString).size(withAttributes:[.font:f]).width
+                        let b=("12月31日 23:59" as NSString).size(withAttributes:[.font:f]).width
+                        precondition(a<=right-27-min(92,max(56,ceil(("12月31日 23:59" as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:10.5)]).width)+2))-6 && b<=92,
+                                     "longest narrow 7-day countdown and reset time fit")
+                    }
+                    #endif
+                    text(countdown,27,lineY,leading,10.5,.regular,style.sub)
+                    text(detail,right-trailing,lineY,trailing,10.5,.regular,style.sub,right:true)
+                } else {
+                    text(countdown,27,lineY,right-127,10.5,.regular,style.sub)
+                    text(detail,right-92,lineY,92,10.5,.regular,style.sub,right:true)
+                }
             }
             let caption=q.balanceLabel(at:now,delayed:delayed)
             let space:CGFloat=compact ? barWidth-40:116

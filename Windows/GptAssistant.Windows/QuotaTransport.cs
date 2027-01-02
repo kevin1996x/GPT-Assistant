@@ -16,7 +16,16 @@ internal static class QuotaTransport
 
     // One documented read-only JSON-RPC request, no shell and no PATH lookup.
     // Only the signed executable selected by the user may be launched.
-    public static async Task<QuotaLimits?> ReadAsync(string? executable, CancellationToken revoked,bool includeAccountFingerprint=false)
+    public static Task<CliQuotaResult> ReadAsync(CliAccess access, bool online, string path, bool includeAccountFingerprint)
+    {
+        string folder = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        return access.ReadAsync<FileStream>(online, path, folder.Length == 0 ? "" : Path.Combine(folder, "WindowsApps"),
+            PublisherTrust.Missing, PublisherTrust.CurrentUserPackages, PublisherTrust.OpenQuotaCli,
+            (file, token) => ReadVerifiedAsync(access, file, token, includeAccountFingerprint));
+    }
+
+    private static async Task<QuotaLimits?> ReadVerifiedAsync(CliAccess access, FileStream trust,
+        CancellationToken revoked, bool includeAccountFingerprint)
     {
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(revoked);
         timer.CancelAfter(TimeSpan.FromSeconds(8));
@@ -25,8 +34,6 @@ internal static class QuotaTransport
         try
         {
             ct.ThrowIfCancellationRequested();
-            using var trust = PublisherTrust.OpenVerified(executable, cli: true, allowNetwork: false);
-            if (trust is null || ct.IsCancellationRequested) return null;
             var info = new ProcessStartInfo(trust.Name)
             {
                 WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -47,7 +54,7 @@ internal static class QuotaTransport
             info.Environment["APPDATA"] = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             info.Environment["TEMP"] = info.Environment["TMP"] = Path.GetTempPath();
             ct.ThrowIfCancellationRequested();
-            process = Process.Start(info);
+            process = access.Start(ct, () => Process.Start(info));
             if (process is null) return null;
             var running = process;
             using var cancel = ct.Register(() => Kill(running));

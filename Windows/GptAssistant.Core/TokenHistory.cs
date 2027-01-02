@@ -24,7 +24,7 @@ public sealed class TokenHistory
         return ReadStreams(RecentFiles(root, now, cancellation), now, cancellation);
     }
 
-    private static IEnumerable<Stream> RecentFiles(string root, DateTimeOffset now, CancellationToken cancellation)
+    internal static IEnumerable<Stream> RecentFiles(string root, DateTimeOffset now, CancellationToken cancellation)
     {
         // A small extra margin tolerates local-day boundaries; event timestamps, not mtimes,
         // decide which bucket receives a delta.
@@ -114,7 +114,7 @@ public sealed class TokenHistory
             .ToArray());
     }
 
-    private static byte[] ReadAt(Stream stream, long start, int count, CancellationToken cancellation)
+    internal static byte[] ReadAt(Stream stream, long start, int count, CancellationToken cancellation)
     {
         stream.Position = start;
         var bytes = new byte[count];
@@ -134,7 +134,7 @@ public sealed class TokenHistory
     private static bool Is(JsonElement obj, string key, string expected) =>
         Get(obj, key).ValueKind == JsonValueKind.String && Get(obj, key).GetString() == expected;
 
-    private static bool TryRootHeader(ReadOnlyMemory<byte> line, out string id, out bool potentiallyFresh)
+    private static bool TryRootHeader(ReadOnlyMemory<byte> line, DesktopTurnScope scope, out string id, out bool potentiallyFresh)
     {
         id = ""; potentiallyFresh = false;
         try
@@ -143,6 +143,8 @@ public sealed class TokenHistory
             var root = doc.RootElement;
             if (!Is(root, "type", "session_meta")) return false;
             var payload = Get(root, "payload");
+            scope.Classify(payload);
+            if(scope.Excluded)return false;
             var session = Get(payload, "id");
             var source = Get(payload, "source");
             // A source object can represent a subagent; do not count it again as a root.
@@ -178,7 +180,8 @@ public sealed class TokenHistory
         if (end <= 0) return;
         var header = ReadAt(stream, 0, (int)Math.Min(end, MaxLineBytes), cancellation);
         int headerEnd = Array.IndexOf(header, (byte)10);
-        if (headerEnd <= 0 || !TryRootHeader(header.AsMemory(0, headerEnd), out var id, out bool fresh) || !sessions.Add(id)) return;
+        var scope=new DesktopTurnScope();
+        if (headerEnd <= 0 || !TryRootHeader(header.AsMemory(0, headerEnd), scope, out var id, out bool fresh) || !sessions.Add(id)) return;
 
         long start = Math.Max(0, end - MaxTailBytes);
         if (start != 0) fresh = false;
@@ -206,13 +209,15 @@ public sealed class TokenHistory
             {
                 using var doc = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 48 });
                 var root = doc.RootElement;
-                if (!Is(root,"type","event_msg")) continue;
                 var p = Get(root,"payload");
+                var type=QuotaJson.Text(root,"type");
+                if(type is not ("event_msg" or "turn_context"))continue;
+                if(!scope.Accepts(type,p)){childScope=true;fresh=false;previous=null;continue;}
+                if(type!="event_msg")continue;
                 if (Is(p,"type","task_started"))
                 {
                     var turn = Get(p,"turn_id"); var rootTurn = Get(p,"root_turn_id");
-                    if (turn.ValueKind == JsonValueKind.String && rootTurn.ValueKind == JsonValueKind.String &&
-                        turn.GetString() == rootTurn.GetString())
+                    if (turn.ValueKind == JsonValueKind.String && rootTurn.ValueKind == JsonValueKind.String)
                     {
                         sawRootStart = true;
                         if(childScope)previous=null;

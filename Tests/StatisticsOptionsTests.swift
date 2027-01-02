@@ -29,14 +29,17 @@ import Foundation
         for key in ["stats.v1.ipCheck","stats.v1.resetReminder"] {prefs.set(true,forKey:key)}
         precondition(StatisticsOptions.read(prefs)==StatisticsOptions(),"future network preferences ignored")
         precondition(prefs.bool(forKey:"privacy.sessions.v1") && prefs.bool(forKey:"privacy.online.v1"))
+        precondition(StatisticsFeature.plusWindowUsage.label=="Plus 5 小时触底用量")
+        precondition(StatisticsFeature.plusExhaustion.label != StatisticsFeature.plusWindowUsage.label)
         var options=StatisticsOptions()
         let none=StatisticsAccess(options:options,sessions:true,online:true,hostVerified:true)
         precondition(StatisticsFeature.allCases.allSatisfy{!none.allows($0)})
         options.taskUsage=true;options.dailyHistory=true;options.plusExhaustion=true
-        options.subscriptionDate=true;options.resetCredits=true
+        options.subscriptionDate=true;options.resetCredits=true;options.plusWindowUsage=true;options.tokenDetails=true
         let offline=StatisticsAccess(options:options,sessions:false,online:false,hostVerified:false)
         precondition(!offline.allows(.taskUsage) && !offline.allows(.dailyHistory) && !offline.allows(.plusExhaustion) && !offline.allows(.resetCredits))
-        precondition(offline.allows(.subscriptionDate))
+        precondition(offline.allows(.subscriptionDate) && !offline.allows(.plusWindowUsage) && !offline.allows(.tokenDetails))
+        precondition(!StatisticsAccess(options:options,sessions:true,online:false,hostVerified:true).allows(.plusWindowUsage))
         let independent=StatisticsAccess(options:options,sessions:true,online:true,hostVerified:false)
         precondition(!independent.allows(.taskUsage) && independent.allows(.dailyHistory))
         let linked=StatisticsAccess(options:options,sessions:true,online:true,hostVerified:true)

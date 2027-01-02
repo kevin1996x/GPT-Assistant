@@ -8,14 +8,26 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.4.0</Version>
-    <AssemblyVersion>1.4.0.0</AssemblyVersion>
-    <FileVersion>1.4.0.0</FileVersion>
+    <Version>1.5.0</Version>
+    <AssemblyVersion>1.5.0.0</AssemblyVersion>
+    <FileVersion>1.5.0.0</FileVersion>
     <AssemblyName>GptAssistant.Windows</AssemblyName>
     <Product>RemiMate</Product>
     <Description>RemiMate Codex desktop companion</Description>
     <RootNamespace>GptAssistant.Windows</RootNamespace>
+    <RemiMateEdition Condition="'$(RemiMateEdition)' == ''">Full</RemiMateEdition>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(RemiMateEdition)' == 'Lite'">
+    <DefineConstants>$(DefineConstants);REMIMATE_LITE</DefineConstants>
+    <Description>RemiMate Codex desktop companion (Lite)</Description>
+  </PropertyGroup>
+  <Target Name="ValidateRemiMateEdition" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(RemiMateEdition)' != 'Full' And '$(RemiMateEdition)' != 'Lite'" Text="Choose RemiMateEdition Full or Lite." />
+    <Error Condition="'$(RemiMateEdition)' == 'Lite' And ('$(RuntimeIdentifier)' != 'win-x64' Or '$(SelfContained)' != 'false')" Text="Lite requires win-x64 and explicit --self-contained false." />
+  </Target>
+  <Target Name="ValidateFullPublish" BeforeTargets="PrepareForPublish;Publish">
+    <Error Condition="'$(RemiMateEdition)' == 'Full' And '$(SelfContained)' != 'true'" Text="Full publish requires --self-contained true." />
+  </Target>
   <PropertyGroup Condition="'$(PanelFixture)' == 'true'">
     <AssemblyName>RemiMate.PanelFixture</AssemblyName>
     <DefineConstants>$(DefineConstants);PANEL_FIXTURE</DefineConstants>

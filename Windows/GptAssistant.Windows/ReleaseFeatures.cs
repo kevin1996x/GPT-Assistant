@@ -29,7 +29,7 @@ internal sealed partial class AppController
     {
         get
         {
-            var v=typeof(Program).Assembly.GetName().Version??new Version(1,4,0);
+            var v=typeof(Program).Assembly.GetName().Version??new Version(1,5,0);
             return new(v.Major,v.Minor,Math.Max(0,v.Build));
         }
     }
@@ -101,8 +101,10 @@ internal sealed partial class AppController
         bool enable=!_settings.AutoCheckUpdates;
         if(enable&&!Confirm("启用后每日最多一次访问 GitHub 官方项目检查稳定版。不发送会话、额度或账号数据，不自动执行安装包。可随时关闭。"))return;
         var candidate=_settings with {AutoCheckUpdates=enable};
-        if(!candidate.Save()){Notify("无法保存更新设置，保留原设置");return;}
+        bool saved=candidate.Save();
+        if(!PrivacyPreferenceWrite.Apply(saved,enable)){Notify("无法保存更新设置，未开启自动检查");return;}
         _settings=candidate;
+        if(!saved)Notify("自动检查更新已在本次关闭，但未能保存；重启后请检查设置");
         if(enable){_updateTimer.Start();CheckUpdate(false);}
         else
         {
@@ -161,7 +163,7 @@ internal sealed partial class AppController
         }
         if(!_updateFailed&&_availableUpdate is ReleaseVersion target&&CanVerifyDownload)
         {
-            var selected=ShowUpdateDialog("发现 v"+target+"。是否验证发布签名并下载到本机更新目录？完成后由你手动安装，不自动运行文件。",
+            var selected=ShowUpdateDialog("发现 v"+target+"。当前为"+AppEdition.Label+"。是否验证发布签名并下载同版本类型到本机更新目录？完成后由你手动安装，不自动运行文件。",
                 "RemiMate · 软件更新",MessageBoxButton.YesNo,MessageBoxImage.Information,MessageBoxResult.No);
             if(selected==MessageBoxResult.Yes){DownloadVerified(target);return;}
             return;
@@ -182,12 +184,12 @@ internal sealed partial class AppController
         try
         {
             string id=WindowsUpdateTrust.CreateStage();stage=WindowsUpdateTrust.Stage(id);
-            string archive=await UpdatePreparation.PrepareOfficialAsync(target,CurrentVersion,0,WindowsUpdateTrust.Platform,stage,cancellation.Token);
+            string archive=await UpdatePreparation.PrepareOfficialAsync(target,CurrentVersion,0,AppEdition.Platform,stage,cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             if(_disposed||!ReferenceEquals(_downloadRequest,cancellation))return;
             safetyPending=true;
             await Task.Run(()=>{
-                PortableUpdate.ValidateManualArchive(archive,target,WindowsUpdateTrust.Platform,cancellation.Token);
+                PortableUpdate.ValidateManualArchive(archive,target,AppEdition.Platform,cancellation.Token);
                 cancellation.Token.ThrowIfCancellationRequested();
                 if(!WindowsUpdateTrust.TryMarkInternetZone(archive))throw new InvalidDataException("Windows internet zone marker unavailable");
             },cancellation.Token);
@@ -202,7 +204,7 @@ internal sealed partial class AppController
             if(_disposed||!ReferenceEquals(_downloadRequest,cancellation))return;
             verified=false;safetyPending=true;
             await Task.Run(()=>{
-                UpdatePreparation.RecheckOfficial(archive,target,CurrentVersion,WindowsUpdateTrust.Platform,cancellation.Token);
+                UpdatePreparation.RecheckOfficial(archive,target,CurrentVersion,AppEdition.Platform,cancellation.Token);
                 if(!WindowsUpdateTrust.HasInternetZone(archive))throw new InvalidDataException("Internet zone disappeared before opening");
             },cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
@@ -224,6 +226,8 @@ internal sealed partial class AppController
                     if(choice==MessageBoxResult.Yes)
                         try{Process.Start(new ProcessStartInfo(UpdateRelease.Web.AbsoluteUri){UseShellExecute=true});}catch{Notify("无法打开官方发布页，请稍后重试。");}
                 }
+                else if(AppEdition.Lite)
+                    ShowUpdateDialog("未找到可验证的轻量版更新，或签名 / 下载检查失败。不会自动下载完整版或安装运行时。请稍后重试，或在 GitHub 官方发布页自行选择软件包。","RemiMate · 软件更新",MessageBoxButton.OK,MessageBoxImage.Warning);
                 else Notify("未完成签名验证或下载，未执行任何安装包。");
             }
         }

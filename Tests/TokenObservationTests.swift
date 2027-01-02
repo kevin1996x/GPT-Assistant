@@ -119,5 +119,17 @@ for bytes in [start(t,"boundary"),usage(t+1,1),row(t+2,"response_item",["type":"
 let invalid=boundaryBook.snapshot(at:t+2)
 check(invalid.knownTotal==100 && invalid.conversationTotal==100 && invalid.aggregateRate==nil,"unknown user boundary cannot sustain speed")
 
+let desktopFile=root.appendingPathComponent("rollout-desktop.jsonl")
+let desktopMeta=row(t,"session_meta",["source":"vscode","originator":"Codex Desktop","thread_source":"agent_created_thread","id":"s","session_id":"s"])
+let desktopStart=row(t,"event_msg",["type":"task_started","turn_id":"local","root_turn_id":"outer"])
+let desktopContext=row(t+1,"turn_context",["turn_id":"local","root_turn_id":"outer","model":"m"])
+let desktopDone=row(t+2,"event_msg",["type":"task_complete","turn_id":"local","root_turn_id":"outer"])
+let desktopBytes=desktopMeta+desktopStart+desktopContext+desktopDone
+try desktopBytes.write(to:desktopFile)
+var desktopReader=MotionReader()
+check(desktopReader.read(desktopFile,root:root,since:t-1,time:timeOf)==[.start("local"),.end("local",false)],"Desktop motion without metric consent")
+check(readCompletion(desktopFile,root:root,since:t-1)?.id=="local","Desktop completion")
+try (desktopMeta+desktopDone).write(to:desktopFile)
+check(readCompletion(desktopFile,root:root,since:t-1)==nil,"unbound Desktop completion")
 if failures>0 {exit(1)}
 print("PASS observer missed appends, split and large rows, concurrent roots, pauses, completion and consent")

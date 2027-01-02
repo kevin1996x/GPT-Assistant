@@ -123,10 +123,23 @@ private func check(_ condition:@autoclosure ()->Bool,_ message:String){
         try FileManager.default.copyItem(at:path,to:duplicate)
         let restarted=TokenDailyHistory.scan(root:base,days:7,calendar:cal,now:now,cancelled:{false})
         check(restarted?.knownTotal==200,"duplicate session and repeat scans never double count")
+        let detail=TokenDailyHistory.detailCollection(root:base,days:7,calendar:cal,now:now,cancelled:{false})
+        let detailRange=detail?.rollup(.seven,now:now,calendar:cal)
+        check(detailRange?.composition.total==200 && detailRange?.composition.cached==nil && detailRange?.rows.count==1,"new details use verified cumulative delta, mirror dedup and unknown cached split")
+        check(detail?.rollup(.thirty,now:now,calendar:cal).composition.total==200,"larger range never double counts")
+        check(TokenDailyHistory.detailCollection(root:base,days:7,calendar:cal,now:now,cancelled:{true})==nil,"detail scan revocation stops")
+
         try FileManager.default.removeItem(at:path)
         try FileManager.default.removeItem(at:duplicate)
         let empty=TokenDailyHistory.scan(root:base,days:7,calendar:cal,now:now,cancelled:{false})
         check(empty?.knownTotal==nil,"deleted history no longer displayed")
+        var desktop=records
+        desktop[0]=#"{"type":"session_meta","payload":{"id":"s","session_id":"s","source":"vscode","originator":"Codex Desktop","thread_source":"agent_created_thread"}}"#
+        desktop[1]=desktop[1].replacingOccurrences(of:#""root_turn_id":"r""#,with:#""root_turn_id":"outer""#)
+        desktop[2]=desktop[2].replacingOccurrences(of:#""model":"m""#,with:#""model":"m","root_turn_id":"outer""#)
+        try Data((desktop.joined(separator:"\n")+"\n").utf8).write(to:path)
+        check(TokenDailyHistory.scan(root:base,days:7,calendar:cal,now:now,cancelled:{false})?.knownTotal==200,"Desktop daily count")
+        try FileManager.default.removeItem(at:path)
         let outside=base.appendingPathComponent("outside.jsonl")
         try Data((records.joined(separator:"\n")+"\n").utf8).write(to:outside)
         try FileManager.default.createSymbolicLink(at:path,withDestinationURL:outside)
